@@ -181,19 +181,21 @@ export class DynamicEnvironment {
     scene.add(this.skyMesh);
 
     // 2. Natural Outdoor AAA Lighting Rig (Key Shadow Caster + Sky/Ground Bounce + Atmospheric Rim)
+    const isMobileEnv = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(window.innerWidth, window.innerHeight) < 640;
+    const shadowRes = isSoftwareGl || isMobileEnv ? 2048 : 4096;
     this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.5);
     this.sunLight.castShadow = !isSoftwareGl;
-    this.sunLight.shadow.mapSize.width = 2048;
-    this.sunLight.shadow.mapSize.height = 2048;
+    this.sunLight.shadow.mapSize.width = shadowRes;
+    this.sunLight.shadow.mapSize.height = shadowRes;
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 260;
-    const d = 56;
+    const d = 48;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.00045;
-    this.sunLight.shadow.normalBias = 0.035;
+    this.sunLight.shadow.bias = -0.0003;
+    this.sunLight.shadow.normalBias = 0.022;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 

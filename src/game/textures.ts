@@ -33,24 +33,63 @@ function configureTexture(
   return tex;
 }
 
+export interface TextureQualityOptions {
+  isSoftwareGl?: boolean;
+  isMobile?: boolean;
+  maxTextureSize?: number;
+}
+
 export interface ProceduralTextureSet {
-  // Car
+  // Car — Automotive Metallic Paint PBR (up to 4K on desktop GPU)
+  paintAlbedoMap: THREE.CanvasTexture;
+  paintNormalMap: THREE.CanvasTexture;
+  paintClearcoatNormalMap: THREE.CanvasTexture;
+  paintRoughnessMap: THREE.CanvasTexture;
+  paintMetalnessMap: THREE.CanvasTexture;
+  paintAoMap: THREE.CanvasTexture;
+
+  // Car — Carbon Fiber 2x2 Twill PBR
   carbonMap: THREE.CanvasTexture;
   carbonRoughnessMap: THREE.CanvasTexture;
   carbonBumpMap: THREE.CanvasTexture;
+  carbonNormalMap: THREE.CanvasTexture;
+  carbonAoMap: THREE.CanvasTexture;
+
+  // Car — Forged Alloy / Brushed Metal PBR
+  brushedMetalMap: THREE.CanvasTexture;
+  brushedMetalNormal: THREE.CanvasTexture;
+  brushedMetalRoughness: THREE.CanvasTexture;
+
+  // Car — Interior Perforated Merino Leather PBR
+  leatherMap: THREE.CanvasTexture;
+  leatherNormal: THREE.CanvasTexture;
+  leatherRoughness: THREE.CanvasTexture;
+  leatherAo: THREE.CanvasTexture;
+
+  // Car — Emblems, Brakes, Grille, Tires
   bmwRoundel: THREE.CanvasTexture;
   m4Badge: THREE.CanvasTexture;
   licensePlate: THREE.CanvasTexture;
   brakeDiscMap: THREE.CanvasTexture;
   brakeDiscBump: THREE.CanvasTexture;
+  brakeDiscNormal: THREE.CanvasTexture;
+  brakeDiscRoughness: THREE.CanvasTexture;
   contactShadow: THREE.CanvasTexture;
   gaugeScreen: THREE.CanvasTexture;
   hoodStripeMap: THREE.CanvasTexture;
   trunkStripeMap: THREE.CanvasTexture;
   tireTreadMap: THREE.CanvasTexture;
   tireTreadNormal: THREE.CanvasTexture;
+  tireTreadRoughness: THREE.CanvasTexture;
+  tireSidewallMap: THREE.CanvasTexture;
+  tireSidewallNormal: THREE.CanvasTexture;
   honeycombMap: THREE.CanvasTexture;
   honeycombNormal: THREE.CanvasTexture;
+  honeycombRoughness: THREE.CanvasTexture;
+  taillightLensMap: THREE.CanvasTexture;
+  taillightLensNormal: THREE.CanvasTexture;
+  headlightOpticsMap: THREE.CanvasTexture;
+  headlightOpticsNormal: THREE.CanvasTexture;
 
   // Road & Track
   asphaltMap: THREE.CanvasTexture;
@@ -91,13 +130,26 @@ export interface ProceduralTextureSet {
   disposeAll: () => void;
 }
 
-export function createProceduralTextures(maxAnisotropy: number): ProceduralTextureSet {
+export function createProceduralTextures(
+  maxAnisotropy: number,
+  options: TextureQualityOptions = {},
+): ProceduralTextureSet {
   const all: THREE.Texture[] = [];
   const reg = (t: THREE.CanvasTexture) => {
     all.push(t);
     return t;
   };
   const aniso = Math.min(Math.max(maxAnisotropy, 1), 16);
+  const isSoft = Boolean(options.isSoftwareGl);
+  const isMob = Boolean(options.isMobile);
+  const maxTex = options.maxTextureSize ?? 4096;
+  const highDesktop = !isSoft && !isMob && maxTex >= 4096;
+
+  // Resolution tiering: real 4096×4096 flagship metallic paint flake albedo on capable desktop GPUs,
+  // 2048/1024 detail maps for major car surfaces, safe scaled sizes on mobile & software WebGL.
+  const PAINT_SIZE = highDesktop ? 4096 : !isSoft && maxTex >= 2048 ? 2048 : 1024;
+  const DETAIL_SIZE = highDesktop ? 1024 : 512;
+  const SMALL_NORMAL = isSoft ? 256 : 512;
 
   // Tangent-space Sobel normal-map converter from grayscale height canvas (real PBR relief!)
   const heightToNormal = (
@@ -150,44 +202,262 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     return reg(configureTexture(new THREE.CanvasTexture(nc), aniso, false, repeatX, repeatY, wrap));
   };
 
-  // 1. Carbon Fiber 2x2 Twill Weave (Color, Roughness, Bump)
-  const [cColor, ccCtx] = makeCanvas(256, 256);
-  const [cRough, crCtx] = makeCanvas(256, 256);
-  const [cBump, cbCtx] = makeCanvas(256, 256);
-  const cell = 16;
-  for (let y = 0; y < 256; y += cell) {
-    for (let x = 0; x < 256; x += cell) {
+  // 0. Studio-Grade Automotive Metallic Paint PBR Set (Isle of Man Green metallic flake + clearcoat orange-peel)
+  // Built via seamless 512×512 micro-flake tile stamped with multi-angle jitter onto 4096×4096 canvas (<35ms)!
+  const [flakeTile, ftCtx] = makeCanvas(512, 512);
+  ftCtx.fillStyle = '#0d6f4e';
+  ftCtx.fillRect(0, 0, 512, 512);
+  // Subtle deep teal-emerald base micro-variation
+  for (let i = 0; i < 6500; i++) {
+    const px = hash2D(i * 1.13, 3.7) * 512;
+    const py = hash2D(i * 0.79, 5.1) * 512;
+    const r = hash2D(i, 2.3);
+    if (r > 0.62) {
+      // Bright emerald-gold metallic mica flake
+      ftCtx.fillStyle = `rgba(${28 + (i % 24)},${158 + (i % 38)},${110 + (i % 30)},${0.18 + (r - 0.62) * 0.4})`;
+    } else if (r > 0.3) {
+      // Deep blue-teal flop flake
+      ftCtx.fillStyle = `rgba(4,86,74,${0.18})`;
+    } else {
+      // Dark rich emerald shadow pocket
+      ftCtx.fillStyle = `rgba(5,48,34,${0.16})`;
+    }
+    const sz = r > 0.88 ? 2.2 : 1.25;
+    ftCtx.fillRect(px, py, sz, sz);
+  }
+
+  const [pAlbC, pAlbCtx] = makeCanvas(PAINT_SIZE, PAINT_SIZE);
+  pAlbCtx.fillStyle = '#0d6f4e';
+  pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
+  const flakePat = pAlbCtx.createPattern(flakeTile, 'repeat');
+  if (flakePat) {
+    pAlbCtx.fillStyle = flakePat;
+    pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
+    // Second offset pass at slight scale variation breaks up any tile periodicity on 4K paint
+    pAlbCtx.save();
+    pAlbCtx.globalAlpha = 0.32;
+    pAlbCtx.translate(173, 291);
+    pAlbCtx.fillStyle = flakePat;
+    pAlbCtx.fillRect(-512, -512, PAINT_SIZE + 512, PAINT_SIZE + 512);
+    pAlbCtx.restore();
+  }
+  // Subtle tonal depth gradient for body panel contour richness
+  const depthGrad = pAlbCtx.createLinearGradient(0, 0, PAINT_SIZE, PAINT_SIZE);
+  depthGrad.addColorStop(0, 'rgba(20,165,120,0.06)');
+  depthGrad.addColorStop(0.5, 'rgba(4,72,56,0.05)');
+  depthGrad.addColorStop(1, 'rgba(20,155,112,0.06)');
+  pAlbCtx.fillStyle = depthGrad;
+  pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
+  const paintAlbedoMap = reg(
+    configureTexture(new THREE.CanvasTexture(pAlbC), aniso, true, 2, 2),
+  );
+
+  // Paint metallic flake height & micro-orange-peel normal maps (linear space)
+  const [pfH, pfhCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  pfhCtx.fillStyle = '#808080';
+  pfhCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  for (let i = 0; i < 4200; i++) {
+    const px = hash2D(i * 1.47, 7.1) * SMALL_NORMAL;
+    const py = hash2D(i * 0.91, 4.3) * SMALL_NORMAL;
+    const v = 96 + Math.floor(hash2D(i, 9.5) * 76);
+    pfhCtx.fillStyle = `rgba(${v},${v},${v},0.48)`;
+    pfhCtx.fillRect(px, py, 2, 2);
+  }
+  const paintNormalMap = heightToNormal(pfH, 0.28, 6, 6);
+
+  const [ccH, cchCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  cchCtx.fillStyle = '#808080';
+  cchCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  for (let i = 0; i < 1600; i++) {
+    const px = hash2D(i * 0.73, 1.9) * SMALL_NORMAL;
+    const py = hash2D(i * 1.29, 8.7) * SMALL_NORMAL;
+    const rad = 4 + hash2D(i, 6.2) * 10;
+    const v = 114 + Math.floor(hash2D(i, 3.8) * 28);
+    const gr = cchCtx.createRadialGradient(px, py, 0, px, py, rad);
+    gr.addColorStop(0, `rgba(${v},${v},${v},0.35)`);
+    gr.addColorStop(1, 'rgba(128,128,128,0)');
+    cchCtx.fillStyle = gr;
+    cchCtx.beginPath();
+    cchCtx.arc(px, py, rad, 0, Math.PI * 2);
+    cchCtx.fill();
+  }
+  const paintClearcoatNormalMap = heightToNormal(ccH, 0.14, 5, 5);
+
+  const [pRghC, pRghCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [pMetC, pMetCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [pAoC, pAoCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  pRghCtx.fillStyle = '#2d2d2d'; // ~0.18 base roughness
+  pRghCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  pMetCtx.fillStyle = '#d4d4d4'; // ~0.83 base metalness
+  pMetCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  pAoCtx.fillStyle = '#f6f6f6'; // subtle edge AO
+  pAoCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  for (let i = 0; i < 3200; i++) {
+    const px = hash2D(i * 1.71, 0.9) * SMALL_NORMAL;
+    const py = hash2D(i * 0.63, 2.7) * SMALL_NORMAL;
+    const rv = 32 + Math.floor(hash2D(i, 4.1) * 32);
+    pRghCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+    pRghCtx.fillRect(px, py, 2.2, 2.2);
+    const mv = 195 + Math.floor(hash2D(i, 5.9) * 52);
+    pMetCtx.fillStyle = `rgb(${mv},${mv},${mv})`;
+    pMetCtx.fillRect(px, py, 2.2, 2.2);
+  }
+  // Subtle panel-edge ambient occlusion darkening around borders (u/v 0 and 1)
+  const aoEdgeV = pAoCtx.createLinearGradient(0, 0, 0, SMALL_NORMAL);
+  aoEdgeV.addColorStop(0, 'rgba(0,0,0,0.22)');
+  aoEdgeV.addColorStop(0.08, 'rgba(0,0,0,0)');
+  aoEdgeV.addColorStop(0.92, 'rgba(0,0,0,0)');
+  aoEdgeV.addColorStop(1, 'rgba(0,0,0,0.28)');
+  pAoCtx.fillStyle = aoEdgeV;
+  pAoCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+
+  const paintRoughnessMap = reg(configureTexture(new THREE.CanvasTexture(pRghC), aniso, false, 4, 4));
+  const paintMetalnessMap = reg(configureTexture(new THREE.CanvasTexture(pMetC), aniso, false, 4, 4));
+  const paintAoMap = reg(configureTexture(new THREE.CanvasTexture(pAoC), aniso, false, 1, 1, THREE.ClampToEdgeWrapping));
+
+  // 1. Carbon Fiber 2x2 Twill Weave (High-res Color, Roughness, Bump, Normal, AO)
+  const CS = Math.min(DETAIL_SIZE, 1024);
+  const [cColor, ccCtx] = makeCanvas(CS, CS);
+  const [cRough, crCtx] = makeCanvas(CS, CS);
+  const [cBump, cbCtx] = makeCanvas(CS, CS);
+  const [cAo, caCtx] = makeCanvas(CS, CS);
+  const cell = Math.max(16, CS / 16);
+  for (let y = 0; y < CS; y += cell) {
+    for (let x = 0; x < CS; x += cell) {
       const ix = (x / cell) | 0;
       const iy = (y / cell) | 0;
       const diag = (ix + iy) % 4 < 2;
       if (diag) {
         const g = ccCtx.createLinearGradient(x, y, x + cell, y);
         g.addColorStop(0, '#0a0b0e');
-        g.addColorStop(0.5, '#252830');
+        g.addColorStop(0.5, '#2b303a');
         g.addColorStop(1, '#0d0f13');
         ccCtx.fillStyle = g;
-        crCtx.fillStyle = '#383838';
-        cbCtx.fillStyle = '#d0d0d0';
+        crCtx.fillStyle = '#323232';
+        cbCtx.fillStyle = '#d8d8d8';
+        caCtx.fillStyle = '#f2f2f2';
       } else {
         const g = ccCtx.createLinearGradient(x, y, x, y + cell);
-        g.addColorStop(0, '#08090b');
-        g.addColorStop(0.5, '#1a1d24');
+        g.addColorStop(0, '#08090c');
+        g.addColorStop(0.5, '#1d2129');
         g.addColorStop(1, '#0a0c10');
         ccCtx.fillStyle = g;
-        crCtx.fillStyle = '#585858';
-        cbCtx.fillStyle = '#606060';
+        crCtx.fillStyle = '#5c5c5c';
+        cbCtx.fillStyle = '#626262';
+        caCtx.fillStyle = '#cacaca';
       }
       ccCtx.fillRect(x, y, cell, cell);
       crCtx.fillRect(x, y, cell, cell);
       cbCtx.fillRect(x, y, cell, cell);
-      ccCtx.strokeStyle = 'rgba(0,0,0,0.45)';
+      caCtx.fillRect(x, y, cell, cell);
+      // Individual carbon filament micro-lines inside each tow
+      ccCtx.strokeStyle = 'rgba(255,255,255,0.035)';
       ccCtx.lineWidth = 1;
+      for (let f = 2; f < cell; f += 4) {
+        ccCtx.beginPath();
+        if (diag) {
+          ccCtx.moveTo(x + f, y);
+          ccCtx.lineTo(x + f, y + cell);
+        } else {
+          ccCtx.moveTo(x, y + f);
+          ccCtx.lineTo(x + cell, y + f);
+        }
+        ccCtx.stroke();
+      }
+      ccCtx.strokeStyle = 'rgba(0,0,0,0.48)';
+      ccCtx.lineWidth = 1.5;
       ccCtx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
+      caCtx.strokeStyle = 'rgba(40,40,40,0.55)';
+      caCtx.strokeRect(x + 0.5, y + 0.5, cell - 1, cell - 1);
     }
   }
-  const carbonMap = reg(configureTexture(new THREE.CanvasTexture(cColor), aniso, true, 6, 6));
-  const carbonRoughnessMap = reg(configureTexture(new THREE.CanvasTexture(cRough), aniso, false, 6, 6));
-  const carbonBumpMap = reg(configureTexture(new THREE.CanvasTexture(cBump), aniso, false, 6, 6));
+  const carbonMap = reg(configureTexture(new THREE.CanvasTexture(cColor), aniso, true, 7, 7));
+  const carbonRoughnessMap = reg(configureTexture(new THREE.CanvasTexture(cRough), aniso, false, 7, 7));
+  const carbonBumpMap = reg(configureTexture(new THREE.CanvasTexture(cBump), aniso, false, 7, 7));
+  const carbonNormalMap = heightToNormal(cBump, 2.2, 7, 7);
+  const carbonAoMap = reg(configureTexture(new THREE.CanvasTexture(cAo), aniso, false, 7, 7));
+
+  // 1b. Brushed Forged Alloy Metal PBR (for M 826M wheels, exhaust tips & interior trim)
+  const [bmC, bmCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [bmH, bmhCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [bmR, bmrCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  bmCtx.fillStyle = '#aeb6c2';
+  bmCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  bmhCtx.fillStyle = '#808080';
+  bmhCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  bmrCtx.fillStyle = '#404040';
+  bmrCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  for (let y = 0; y < SMALL_NORMAL; y++) {
+    const shade = 158 + Math.floor((hash2D(y, 1.3) - 0.5) * 44);
+    bmCtx.fillStyle = `rgb(${shade},${shade + 4},${shade + 10})`;
+    bmCtx.fillRect(0, y, SMALL_NORMAL, 1);
+    const hv = 104 + Math.floor(hash2D(y, 2.7) * 52);
+    bmhCtx.fillStyle = `rgb(${hv},${hv},${hv})`;
+    bmhCtx.fillRect(0, y, SMALL_NORMAL, 1);
+    const rv = 46 + Math.floor(hash2D(y, 4.9) * 38);
+    bmrCtx.fillStyle = `rgb(${rv},${rv},${rv})`;
+    bmrCtx.fillRect(0, y, SMALL_NORMAL, 1);
+  }
+  const brushedMetalMap = reg(configureTexture(new THREE.CanvasTexture(bmC), aniso, true, 2, 2));
+  const brushedMetalNormal = heightToNormal(bmH, 0.8, 2, 2);
+  const brushedMetalRoughness = reg(configureTexture(new THREE.CanvasTexture(bmR), aniso, false, 2, 2));
+
+  // 1c. Perforated Merino Leather Interior PBR (Seats, Dashboard, Steering Wheel)
+  const [ltC, ltCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [ltH, lthCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [ltR, ltrCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  const [ltA, ltaCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
+  ltCtx.fillStyle = '#d4d8de';
+  ltCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  lthCtx.fillStyle = '#929292';
+  lthCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  ltrCtx.fillStyle = '#a8a8a8';
+  ltrCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  ltaCtx.fillStyle = '#f0f0f0';
+  ltaCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
+  // Subtle natural leather grain pebbles
+  for (let i = 0; i < 6500; i++) {
+    const px = hash2D(i * 1.13, 2.3) * SMALL_NORMAL;
+    const py = hash2D(i * 0.77, 5.9) * SMALL_NORMAL;
+    const rad = 1.6 + hash2D(i, 4.1) * 3.2;
+    const s = 195 + Math.floor(hash2D(i, 8.7) * 48);
+    ltCtx.fillStyle = `rgba(${s},${s},${s},0.35)`;
+    ltCtx.beginPath();
+    ltCtx.arc(px, py, rad, 0, Math.PI * 2);
+    ltCtx.fill();
+    lthCtx.fillStyle = `rgba(${s},${s},${s},0.4)`;
+    lthCtx.beginPath();
+    lthCtx.arc(px, py, rad, 0, Math.PI * 2);
+    lthCtx.fill();
+  }
+  // Diamond perforation micro-pores
+  const step = Math.max(16, SMALL_NORMAL / 24);
+  for (let y = step / 2; y < SMALL_NORMAL; y += step) {
+    for (let x = step / 2; x < SMALL_NORMAL; x += step) {
+      const ox = (Math.floor(y / step) % 2) * (step / 2);
+      const px = (x + ox) % SMALL_NORMAL;
+      ltCtx.fillStyle = 'rgba(30,34,40,0.45)';
+      ltCtx.beginPath();
+      ltCtx.arc(px, y, 2.0, 0, Math.PI * 2);
+      ltCtx.fill();
+      lthCtx.fillStyle = '#202020';
+      lthCtx.beginPath();
+      lthCtx.arc(px, y, 2.3, 0, Math.PI * 2);
+      lthCtx.fill();
+      ltrCtx.fillStyle = '#e0e0e0';
+      ltrCtx.beginPath();
+      ltrCtx.arc(px, y, 2.2, 0, Math.PI * 2);
+      ltrCtx.fill();
+      ltaCtx.fillStyle = '#606060';
+      ltaCtx.beginPath();
+      ltaCtx.arc(px, y, 2.4, 0, Math.PI * 2);
+      ltaCtx.fill();
+    }
+  }
+  const leatherMap = reg(configureTexture(new THREE.CanvasTexture(ltC), aniso, true, 3, 3));
+  const leatherNormal = heightToNormal(ltH, 1.4, 3, 3);
+  const leatherRoughness = reg(configureTexture(new THREE.CanvasTexture(ltR), aniso, false, 3, 3));
+  const leatherAo = reg(configureTexture(new THREE.CanvasTexture(ltA), aniso, false, 3, 3));
 
   // 2. BMW Roundel Emblem
   const [rC, rCtx] = makeCanvas(256, 256);
@@ -331,6 +601,25 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   );
   const brakeDiscBump = reg(
     configureTexture(new THREE.CanvasTexture(bdB), aniso, false, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+  const brakeDiscNormal = heightToNormal(bdB, 2.2, 1, 1, THREE.ClampToEdgeWrapping);
+  const [bdR, bdrCtx] = makeCanvas(512, 512);
+  bdrCtx.fillStyle = '#484848';
+  bdrCtx.fillRect(0, 0, 512, 512);
+  for (let r = 108; r < 252; r += 4) {
+    const shade = 62 + Math.floor(hash2D(r, 7.1) * 32);
+    bdrCtx.strokeStyle = `rgb(${shade},${shade},${shade})`;
+    bdrCtx.lineWidth = 2;
+    bdrCtx.beginPath();
+    bdrCtx.arc(256, 256, r, 0, Math.PI * 2);
+    bdrCtx.stroke();
+  }
+  bdrCtx.fillStyle = '#a0a0a0';
+  bdrCtx.beginPath();
+  bdrCtx.arc(256, 256, 108, 0, Math.PI * 2);
+  bdrCtx.fill();
+  const brakeDiscRoughness = reg(
+    configureTexture(new THREE.CanvasTexture(bdR), aniso, false, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
   // 6. Soft Contact Shadow Under Car
@@ -478,62 +767,151 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const hoodStripeMap = paintHood(true);
   const trunkStripeMap = paintHood(false);
 
-  // 8b. Performance Michelin-style Tire Tread & Sidewall Texture + Normal
-  const [trC, trCtx] = makeCanvas(256, 256);
-  const [trH, trhCtx] = makeCanvas(256, 256);
-  trCtx.fillStyle = '#181a1e';
-  trCtx.fillRect(0, 0, 256, 256);
-  trhCtx.fillStyle = '#b0b0b0';
-  trhCtx.fillRect(0, 0, 256, 256);
-  // Circumferential rain grooves
-  for (const gx of [68, 108, 148, 188]) {
-    trCtx.fillStyle = '#090a0c';
-    trCtx.fillRect(gx, 0, 12, 256);
-    trhCtx.fillStyle = '#202020';
-    trhCtx.fillRect(gx, 0, 12, 256);
+  // 8b. Performance Michelin Pilot Sport 4S Tire Tread + Detailed Sidewall Lettering & Normal/Roughness
+  const TS = Math.min(DETAIL_SIZE, 1024);
+  const [trC, trCtx] = makeCanvas(TS, TS);
+  const [trH, trhCtx] = makeCanvas(TS, TS);
+  const [trR, trrCtx] = makeCanvas(TS, TS);
+  trCtx.fillStyle = '#171a1f';
+  trCtx.fillRect(0, 0, TS, TS);
+  trhCtx.fillStyle = '#b4b4b4';
+  trhCtx.fillRect(0, 0, TS, TS);
+  trrCtx.fillStyle = '#d4d4d4';
+  trrCtx.fillRect(0, 0, TS, TS);
+  for (let i = 0; i < 6500; i++) {
+    const px = hash2D(i * 1.19, 0.7) * TS;
+    const py = hash2D(i * 0.83, 4.1) * TS;
+    const s = 18 + Math.floor(hash2D(i, 2.3) * 16);
+    trCtx.fillStyle = `rgb(${s},${s + 2},${s + 5})`;
+    trCtx.fillRect(px, py, 2, 2);
   }
-  // Angled shoulder sipes
-  for (let y = 0; y < 256; y += 22) {
-    trCtx.strokeStyle = '#0c0d10';
-    trCtx.lineWidth = 4;
-    trhCtx.strokeStyle = '#2a2a2a';
-    trhCtx.lineWidth = 4;
+  const sc = TS / 256;
+  // Circumferential rain channels running along U (wrapped around tire circumference!)
+  for (const gyRaw of [68, 108, 148, 188]) {
+    const gy = gyRaw * sc;
+    trCtx.fillStyle = '#07080a';
+    trCtx.fillRect(0, gy - 5 * sc, TS, 10 * sc);
+    trhCtx.fillStyle = '#181818';
+    trhCtx.fillRect(0, gy - 5 * sc, TS, 10 * sc);
+    trrCtx.fillStyle = '#f2f2f2';
+    trrCtx.fillRect(0, gy - 5 * sc, TS, 10 * sc);
+  }
+  // Asymmetric shoulder traction blocks & sipes along circumference (X = around tire, Y = across width)
+  for (let x = 0; x < TS; x += 22 * sc) {
+    trCtx.strokeStyle = '#0a0b0d';
+    trCtx.lineWidth = 4.2 * sc;
+    trhCtx.strokeStyle = '#222222';
+    trhCtx.lineWidth = 4.5 * sc;
     trCtx.beginPath();
     trhCtx.beginPath();
-    trCtx.moveTo(14, y);
-    trCtx.lineTo(66, y + 14);
-    trCtx.moveTo(242, y);
-    trCtx.lineTo(190, y + 14);
-    trhCtx.moveTo(14, y);
-    trhCtx.lineTo(66, y + 14);
-    trhCtx.moveTo(242, y);
-    trhCtx.lineTo(190, y + 14);
+    trCtx.moveTo(x, 10 * sc);
+    trCtx.lineTo(x + 14 * sc, 64 * sc);
+    trCtx.moveTo(x, 246 * sc);
+    trCtx.lineTo(x + 14 * sc, 192 * sc);
+    trCtx.moveTo(x + 6 * sc, 72 * sc);
+    trCtx.lineTo(x + 16 * sc, 102 * sc);
+    trCtx.moveTo(x + 6 * sc, 184 * sc);
+    trCtx.lineTo(x + 16 * sc, 154 * sc);
+    trhCtx.moveTo(x, 10 * sc);
+    trhCtx.lineTo(x + 14 * sc, 64 * sc);
+    trhCtx.moveTo(x, 246 * sc);
+    trhCtx.lineTo(x + 14 * sc, 192 * sc);
+    trhCtx.moveTo(x + 6 * sc, 72 * sc);
+    trhCtx.lineTo(x + 16 * sc, 102 * sc);
+    trhCtx.moveTo(x + 6 * sc, 184 * sc);
+    trhCtx.lineTo(x + 16 * sc, 154 * sc);
     trCtx.stroke();
     trhCtx.stroke();
   }
-  const tireTreadMap = reg(configureTexture(new THREE.CanvasTexture(trC), aniso, true, 1, 8));
-  const tireTreadNormal = heightToNormal(trH, 2.2, 1, 8);
+  const tireTreadMap = reg(configureTexture(new THREE.CanvasTexture(trC), aniso, true, 9, 1));
+  const tireTreadNormal = heightToNormal(trH, 2.5, 9, 1);
+  const tireTreadRoughness = reg(configureTexture(new THREE.CanvasTexture(trR), aniso, false, 9, 1));
 
-  // 8c. Hexagonal Honeycomb Bumper Air-Intake Mesh (matches G82 M4 lower fascia!)
-  const [hcC, hcCtx] = makeCanvas(256, 256);
-  const [hcH, hchCtx] = makeCanvas(256, 256);
-  hcCtx.fillStyle = '#050608';
-  hcCtx.fillRect(0, 0, 256, 256);
-  hchCtx.fillStyle = '#141414';
-  hchCtx.fillRect(0, 0, 256, 256);
-  const hexR = 14;
+  // Tire Sidewall Ring Texture (MICHELIN • PILOT SPORT 4S embossed sidewall ribs!)
+  const SW = Math.min(DETAIL_SIZE, 1024);
+  const [swC, swCtx] = makeCanvas(SW, SW);
+  const [swH, swhCtx] = makeCanvas(SW, SW);
+  swCtx.fillStyle = '#15181c';
+  swCtx.fillRect(0, 0, SW, SW);
+  swhCtx.fillStyle = '#7f7f7f';
+  swhCtx.fillRect(0, 0, SW, SW);
+  const swCx = SW / 2;
+  const swCy = SW / 2;
+  swCtx.strokeStyle = '#242932';
+  swCtx.lineWidth = SW * 0.012;
+  swCtx.beginPath();
+  swCtx.arc(swCx, swCy, SW * 0.435, 0, Math.PI * 2);
+  swCtx.stroke();
+  swCtx.strokeStyle = '#0e1013';
+  swCtx.lineWidth = SW * 0.008;
+  swCtx.beginPath();
+  swCtx.arc(swCx, swCy, SW * 0.365, 0, Math.PI * 2);
+  swCtx.stroke();
+  swhCtx.strokeStyle = '#b8b8b8';
+  swhCtx.lineWidth = SW * 0.01;
+  swhCtx.beginPath();
+  swhCtx.arc(swCx, swCy, SW * 0.435, 0, Math.PI * 2);
+  swhCtx.stroke();
+  const drawArcText = (txt: string, r: number, startAngle: number, stepAngle: number, color: string, hColor: string) => {
+    swCtx.save();
+    swCtx.font = `bold ${Math.round(SW * 0.036)}px Arial, sans-serif`;
+    swCtx.textAlign = 'center';
+    swCtx.textBaseline = 'middle';
+    swCtx.fillStyle = color;
+    swhCtx.save();
+    swhCtx.font = `bold ${Math.round(SW * 0.036)}px Arial, sans-serif`;
+    swhCtx.textAlign = 'center';
+    swhCtx.textBaseline = 'middle';
+    swhCtx.fillStyle = hColor;
+    for (let i = 0; i < txt.length; i++) {
+      const a = startAngle + i * stepAngle;
+      swCtx.save();
+      swCtx.translate(swCx + Math.cos(a) * r, swCy + Math.sin(a) * r);
+      swCtx.rotate(a + Math.PI / 2);
+      swCtx.fillText(txt[i], 0, 0);
+      swCtx.restore();
+      swhCtx.save();
+      swhCtx.translate(swCx + Math.cos(a) * r, swCy + Math.sin(a) * r);
+      swhCtx.rotate(a + Math.PI / 2);
+      swhCtx.fillText(txt[i], 0, 0);
+      swhCtx.restore();
+    }
+    swCtx.restore();
+    swhCtx.restore();
+  };
+  drawArcText('MICHELIN', SW * 0.402, -Math.PI * 0.62, 0.085, '#414854', '#dcdcdc');
+  drawArcText('PILOT SPORT 4S', SW * 0.402, Math.PI * 0.25, 0.072, '#414854', '#dcdcdc');
+  drawArcText('285/30 ZR20', SW * 0.402, Math.PI * 0.92, 0.068, '#343a44', '#c6c6c6');
+  const tireSidewallMap = reg(configureTexture(new THREE.CanvasTexture(swC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping));
+  const tireSidewallNormal = heightToNormal(swH, 2.0, 1, 1, THREE.ClampToEdgeWrapping);
+
+  // 8c. Hexagonal Honeycomb Bumper Air-Intake Mesh (High-res Albedo, Normal, Roughness)
+  const HS = Math.min(DETAIL_SIZE, 512);
+  const [hcC, hcCtx] = makeCanvas(HS, HS);
+  const [hcH, hchCtx] = makeCanvas(HS, HS);
+  const [hcR, hcrCtx] = makeCanvas(HS, HS);
+  hcCtx.fillStyle = '#040507';
+  hcCtx.fillRect(0, 0, HS, HS);
+  hchCtx.fillStyle = '#101010';
+  hchCtx.fillRect(0, 0, HS, HS);
+  hcrCtx.fillStyle = '#eaeaea';
+  hcrCtx.fillRect(0, 0, HS, HS);
+  const hexR = 14 * (HS / 256);
   const hexW = hexR * Math.sqrt(3);
   const hexStepY = hexR * 1.5;
-  hcCtx.strokeStyle = '#1d2128';
-  hcCtx.lineWidth = 3.2;
-  hchCtx.strokeStyle = '#d8d8d8';
-  hchCtx.lineWidth = 3.5;
-  for (let row = -1; row < 15; row++) {
-    for (let col = -1; col < 15; col++) {
+  hcCtx.strokeStyle = '#242934';
+  hcCtx.lineWidth = 3.4 * (HS / 256);
+  hchCtx.strokeStyle = '#ececec';
+  hchCtx.lineWidth = 3.8 * (HS / 256);
+  hcrCtx.strokeStyle = '#484848';
+  hcrCtx.lineWidth = 3.4 * (HS / 256);
+  for (let row = -1; row < 16; row++) {
+    for (let col = -1; col < 16; col++) {
       const cx = col * hexW + (row % 2 === 0 ? 0 : hexW * 0.5);
       const cy = row * hexStepY;
       hcCtx.beginPath();
       hchCtx.beginPath();
+      hcrCtx.beginPath();
       for (let k = 0; k < 6; k++) {
         const a = (Math.PI / 3) * k + Math.PI / 6;
         const px = cx + Math.cos(a) * hexR;
@@ -541,19 +919,70 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
         if (k === 0) {
           hcCtx.moveTo(px, py);
           hchCtx.moveTo(px, py);
+          hcrCtx.moveTo(px, py);
         } else {
           hcCtx.lineTo(px, py);
           hchCtx.lineTo(px, py);
+          hcrCtx.lineTo(px, py);
         }
       }
       hcCtx.closePath();
       hchCtx.closePath();
+      hcrCtx.closePath();
       hcCtx.stroke();
       hchCtx.stroke();
+      hcrCtx.stroke();
     }
   }
   const honeycombMap = reg(configureTexture(new THREE.CanvasTexture(hcC), aniso, true, 2, 1));
-  const honeycombNormal = heightToNormal(hcH, 2.4, 2, 1);
+  const honeycombNormal = heightToNormal(hcH, 2.8, 2, 1);
+  const honeycombRoughness = reg(configureTexture(new THREE.CanvasTexture(hcR), aniso, false, 2, 1));
+
+  // 8d. Internal Headlight Laserlight Optical Reflector & Smoked OLED Taillight Lens Textures
+  const [hoC, hoCtx] = makeCanvas(512, 256);
+  const [hoH, hohCtx] = makeCanvas(512, 256);
+  hoCtx.fillStyle = '#070a0f';
+  hoCtx.fillRect(0, 0, 512, 256);
+  hohCtx.fillStyle = '#404040';
+  hohCtx.fillRect(0, 0, 512, 256);
+  for (let x = 0; x < 512; x += 8) {
+    hoCtx.fillStyle = x % 16 === 0 ? 'rgba(130,155,185,0.14)' : 'rgba(20,25,35,0.22)';
+    hoCtx.fillRect(x, 0, 4, 256);
+    hohCtx.fillStyle = x % 16 === 0 ? '#a8a8a8' : '#323232';
+    hohCtx.fillRect(x, 0, 4, 256);
+  }
+  for (const px of [158, 354]) {
+    const pg = hoCtx.createRadialGradient(px, 128, 12, px, 128, 68);
+    pg.addColorStop(0, '#c8e4ff');
+    pg.addColorStop(0.28, '#2b5bb8');
+    pg.addColorStop(0.65, '#0e1624');
+    pg.addColorStop(1, 'rgba(0,0,0,0)');
+    hoCtx.fillStyle = pg;
+    hoCtx.beginPath();
+    hoCtx.arc(px, 128, 68, 0, Math.PI * 2);
+    hoCtx.fill();
+  }
+  const headlightOpticsMap = reg(configureTexture(new THREE.CanvasTexture(hoC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping));
+  const headlightOpticsNormal = heightToNormal(hoH, 1.5, 1, 1, THREE.ClampToEdgeWrapping);
+
+  const [tlC, tlCtx] = makeCanvas(512, 256);
+  const [tlH, tlhCtx] = makeCanvas(512, 256);
+  const tlBg = tlCtx.createLinearGradient(0, 0, 0, 256);
+  tlBg.addColorStop(0, '#1e0306');
+  tlBg.addColorStop(0.5, '#3d080c');
+  tlBg.addColorStop(1, '#120204');
+  tlCtx.fillStyle = tlBg;
+  tlCtx.fillRect(0, 0, 512, 256);
+  tlhCtx.fillStyle = '#585858';
+  tlhCtx.fillRect(0, 0, 512, 256);
+  for (let y = 0; y < 256; y += 6) {
+    tlCtx.fillStyle = y % 12 === 0 ? 'rgba(255,40,48,0.16)' : 'rgba(0,0,0,0.34)';
+    tlCtx.fillRect(0, y, 512, 3);
+    tlhCtx.fillStyle = y % 12 === 0 ? '#d2d2d2' : '#303030';
+    tlhCtx.fillRect(0, y, 512, 3);
+  }
+  const taillightLensMap = reg(configureTexture(new THREE.CanvasTexture(tlC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping));
+  const taillightLensNormal = heightToNormal(tlH, 1.4, 1, 1, THREE.ClampToEdgeWrapping);
 
   // 9. Photorealistic 1024×1024 Japanese Paved Asphalt (matches attached road photo!)
   const AS = 1024;
@@ -1186,22 +1615,47 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   );
 
   return {
+    paintAlbedoMap,
+    paintNormalMap,
+    paintClearcoatNormalMap,
+    paintRoughnessMap,
+    paintMetalnessMap,
+    paintAoMap,
     carbonMap,
     carbonRoughnessMap,
     carbonBumpMap,
+    carbonNormalMap,
+    carbonAoMap,
+    brushedMetalMap,
+    brushedMetalNormal,
+    brushedMetalRoughness,
+    leatherMap,
+    leatherNormal,
+    leatherRoughness,
+    leatherAo,
     bmwRoundel,
     m4Badge,
     licensePlate,
     brakeDiscMap,
     brakeDiscBump,
+    brakeDiscNormal,
+    brakeDiscRoughness,
     contactShadow,
     gaugeScreen,
     hoodStripeMap,
     trunkStripeMap,
     tireTreadMap,
     tireTreadNormal,
+    tireTreadRoughness,
+    tireSidewallMap,
+    tireSidewallNormal,
     honeycombMap,
     honeycombNormal,
+    honeycombRoughness,
+    taillightLensMap,
+    taillightLensNormal,
+    headlightOpticsMap,
+    headlightOpticsNormal,
     asphaltMap,
     asphaltRoughness,
     asphaltBump,

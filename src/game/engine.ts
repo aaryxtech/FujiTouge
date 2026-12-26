@@ -138,8 +138,14 @@ export class FujiGameEngine {
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
 
-    // 4. Procedural Textures, Dynamic Sky, World, BMW M4 Car, Physics, Audio, Particles
-    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy());
+    // 4. GPU-Adaptive Procedural Textures (4K metallic paint flake on desktop GPUs, optimized on mobile/software GL)
+    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(window.innerWidth, window.innerHeight) < 640;
+    const maxTextureSize = this.renderer.capabilities.maxTextureSize || 4096;
+    this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy(), {
+      isSoftwareGl: this.isSoftwareGl,
+      isMobile,
+      maxTextureSize,
+    });
     this.env = new DynamicEnvironment(this.scene, this.isSoftwareGl);
     this.world = buildFujiWorld(this.textures, this.isSoftwareGl);
     this.scene.add(this.world.group);
@@ -160,8 +166,9 @@ export class FujiGameEngine {
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
 
-      // Higher-res dynamic CubeCamera for crisp real-world sky/Fuji/forest reflections across M4 paint!
-      this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(256, {
+      // Crisp dynamic CubeCamera (512×512 desktop / 256×256 mobile) for realistic Fuji/sky clearcoat reflections
+      const cubeRes = isMobile ? 256 : 512;
+      this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(cubeRes, {
         generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter,
         type: THREE.HalfFloatType,
