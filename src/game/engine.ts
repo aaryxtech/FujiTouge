@@ -182,8 +182,8 @@ export class FujiGameEngine {
     this.env.update(0.016, 0, this.config.timeMode, this.config.weatherMode, this.physics.position, () => {});
     this.positionCameraInstant();
 
+    // Pre-compile Stage-1 shaders and render Frame 1 immediately (CubeCamera deferred so Frame 1 never stalls!)
     if (!this.isSoftwareGl) {
-      this.updateDynamicReflectionProbe();
       this.renderer.compile(this.scene, this.camera);
     }
 
@@ -191,18 +191,35 @@ export class FujiGameEngine {
     this.callbacks.onWorldReady(this.world.minimapPoints, Math.round(this.world.trackLength));
     this.emitHud();
 
-    // Listeners
+    // Listeners & start loop immediately (instant first render!)
     this.attachEvents();
     this.lastTime = performance.now();
     this.tick();
+
+    // Load distant forests, village, signs & full 2048×1024 Mount Fuji texture progressively in background
+    this.world.startProgressiveLoading(() => {
+      if (this.disposed || this.isSoftwareGl) return;
+      this.renderer.compile(this.scene, this.camera);
+      this.updateDynamicReflectionProbe();
+    });
+    if (!this.isSoftwareGl) {
+      // Quick initial Fuji/sky reflection pass right after Frame 1 paints
+      window.setTimeout(() => {
+        if (!this.disposed) this.updateDynamicReflectionProbe();
+      }, 40);
+    }
   }
 
   private updateDynamicReflectionProbe() {
     if (!this.cubeCamera || !this.cubeRenderTarget) return;
+    const reflector = this.world.reflectorObject;
+    const prevReflVis = reflector ? reflector.visible : false;
     this.carModel.root.visible = false;
+    if (reflector) reflector.visible = false;
     this.cubeCamera.position.set(this.physics.position.x, this.physics.position.y + 1.15, this.physics.position.z);
     this.cubeCamera.update(this.renderer, this.scene);
     this.carModel.root.visible = true;
+    if (reflector) reflector.visible = prevReflVis;
     for (const pm of this.carModel.paintMaterials) {
       pm.envMap = this.cubeRenderTarget.texture;
     }

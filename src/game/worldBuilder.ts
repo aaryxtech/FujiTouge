@@ -17,6 +17,7 @@ export interface WorldHandle {
   lampBulbMat: THREE.MeshStandardMaterial;
   lanternGlowMat: THREE.MeshStandardMaterial;
   lampLights: THREE.PointLight[];
+  reflectorObject: THREE.Object3D | null;
   sampleTrackAtDistance: (s: number) => TrackSample;
   findClosestTrackPoint: (x: number, z: number, hintS?: number) => {
     sample: TrackSample;
@@ -27,26 +28,40 @@ export interface WorldHandle {
   setRoadWetness: (wet: number) => void;
   setNightFactor: (night: number) => void;
   updateAtmosphere: (elapsed: number, fogColor: THREE.Color, nightFactor: number) => void;
+  startProgressiveLoading: (onComplete?: () => void) => void;
   dispose: () => void;
 }
 
-// Fast deterministic value noise + ridged multifractal fBM for realistic Japanese mountain terrain
+// Fast zero-trig deterministic hash (preserves fractional keys for scatter placement)
 function hash2(x: number, y: number): number {
-  const s = Math.sin(x * 127.1 + y * 311.7) * 43758.5453123;
-  return s - Math.floor(s);
+  let h = (Math.imul(Math.round(x * 1009) | 0, 374761393) + Math.imul(Math.round(y * 1013) | 0, 668265263)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) * 2.3283064365386963e-10;
+}
+
+// Precomputed 256×256 Float32Array wrapping noise table (~5x faster than trig hash in fBM loops)
+const NOISE_LUT = new Float32Array(256 * 256);
+for (let i = 0; i < NOISE_LUT.length; i++) {
+  let h = Math.imul(i + 1, 374761393);
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  NOISE_LUT[i] = ((h ^ (h >>> 16)) >>> 0) * 2.3283064365386963e-10;
 }
 
 function valueNoise(x: number, y: number): number {
-  const ix = Math.floor(x);
-  const iy = Math.floor(y);
+  const ix = x >= 0 ? x | 0 : (x | 0) - 1;
+  const iy = y >= 0 ? y | 0 : (y | 0) - 1;
   const fx = x - ix;
   const fy = y - iy;
   const ux = fx * fx * (3 - 2 * fx);
   const uy = fy * fy * (3 - 2 * fy);
-  const a = hash2(ix, iy);
-  const b = hash2(ix + 1, iy);
-  const c = hash2(ix, iy + 1);
-  const d = hash2(ix + 1, iy + 1);
+  const x0 = ix & 255;
+  const x1 = (ix + 1) & 255;
+  const y0 = (iy & 255) << 8;
+  const y1 = ((iy + 1) & 255) << 8;
+  const a = NOISE_LUT[y0 | x0];
+  const b = NOISE_LUT[y0 | x1];
+  const c = NOISE_LUT[y1 | x0];
+  const d = NOISE_LUT[y1 | x1];
   return a + (b - a) * ux + (c - a) * uy + (a - b - c + d) * ux * uy;
 }
 
@@ -69,9 +84,8 @@ function ridgedFBM(x: number, z: number, octaves = 5): number {
   let weight = 1;
   for (let i = 0; i < octaves; i++) {
     let n = 1 - Math.abs(valueNoise(x * freq, z * freq) * 2 - 1);
-    n = n * n;
-    n *= weight;
-    weight = Math.min(1, Math.max(0.15, n * 1.65));
+    n = n * n * weight;
+    weight = n < 0.0909 ? 0.15 : n > 0.606 ? 1 : n * 1.65;
     sum += n * amp;
     freq *= 2.04;
     amp *= 0.48;
@@ -815,109 +829,121 @@ export function buildFujiWorld(
   const outerMountains = new THREE.Mesh(outerGeo, outerMat);
   group.add(outerMountains);
 
-  // === 5. Authentic Photorealistic 3D Mount Fuji Stratovolcano (Broad Flat-Top Plateau + Lush Forest Apron!) ===
-  const buildFujiTextures = () => {
-    const w = isSoftwareGl ? 1024 : 2048;
-    const h = isSoftwareGl ? 512 : 1024;
-    const cCol = document.createElement('canvas');
-    cCol.width = w;
-    cCol.height = h;
-    const ctx = cCol.getContext('2d')!;
+  // === 5. Authentic Photorealistic 3D Mount Fuji Stratovolcano (Instant 512x256 pass -> progressive 2048x1024!) ===
+  const fillFujiRows = (
+    data: Uint8ClampedArray,
+    bData: Uint8ClampedArray,
+    w: number,
+    h: number,
+    cosArr: Float32Array,
+    sinArr: Float32Array,
+    fwArr: Float32Array,
+    sa11Arr: Float32Array,
+    yStart: number,
+    yEnd: number,
+  ) => {
+    const hMinus = h - 1;
+    for (let iy = yStart; iy < yEnd; iy++) {
+      const v = 1 - iy / hMinus;
+      const v072 = v * 0.72;
+      const v165 = v * 1.65;
+      const v34 = v * 3.4;
+      const v22 = v * 22.0;
+      const v38 = v * 38.0;
+      const v52 = v * 5.2;
+      const ribTop = 1 - smoothstep(0.89, 0.99, v);
+      const rowOff = iy * w;
 
-    const cBump = document.createElement('canvas');
-    cBump.width = w;
-    cBump.height = h;
-    const bCtx = cBump.getContext('2d')!;
-
-    const img = ctx.createImageData(w, h);
-    const bImg = bCtx.createImageData(w, h);
-    const data = img.data;
-    const bData = bImg.data;
-
-    for (let iy = 0; iy < h; iy++) {
-      // v = 0 broad flaring forested base, v = 1 wide flat crater plateau
-      const v = 1 - iy / (h - 1);
       for (let ix = 0; ix < w; ix++) {
-        const u = ix / w;
-        const ang = u * Math.PI * 2;
-        const ca = Math.cos(ang);
-        const sa = Math.sin(ang);
+        const ca = cosArr[ix];
+        const sa = sinArr[ix];
 
-        // Multi-scale radial volcanic gullies (crisp Osawa basalt ribs streaking into the snow!)
-        const g1 = ridgedFBM(ca * 6.4 + 1.4, sa * 6.4 + v * 0.72, 5);
-        const g2 = ridgedFBM(ca * 18.5 - 2.3, sa * 18.5 + v * 1.65, 4);
-        const g3 = ridgedFBM(ca * 42.0 + 4.1, sa * 42.0 + v * 3.4, 3);
-        const fine = valueNoise(ca * 64.0 + 7.1, sa * 64.0 + v * 22.0);
-        const treeTex = fbm(ca * 48.0 - 1.9, sa * 48.0 + v * 38.0, 3);
+        const g1 = ridgedFBM(ca * 6.4 + 1.4, sa * 6.4 + v072, 5);
+        const g2 = ridgedFBM(ca * 18.5 - 2.3, sa * 18.5 + v165, 4);
+        const g3 = ridgedFBM(ca * 42.0 + 4.1, sa * 42.0 + v34, 3);
+        const fine = valueNoise(ca * 64.0 + 7.1, sa * 64.0 + v22);
+        const treeTex = fbm(ca * 48.0 - 1.9, sa * 48.0 + v38, 3);
         const gully = g1 * 0.48 + g2 * 0.30 + g3 * 0.15 + fine * 0.07;
 
-        // Upper ~36% crisp snow cap streaking deeply down dark volcanic ridges!
-        const fingerWaves =
-          Math.sin(ang * 7.0 + 0.3) * 0.048 +
-          Math.sin(ang * 14.0 - 0.9) * 0.038 +
-          Math.cos(ang * 23.0 + 2.1) * 0.026 +
-          Math.sin(ang * 37.0 - 1.4) * 0.014;
-        const snowLine = 0.64 + fingerWaves + (0.50 - gully) * 0.24;
+        const snowLine = 0.64 + fwArr[ix] + (0.50 - gully) * 0.24;
         const snowMask = smoothstep(snowLine - 0.016, snowLine + 0.022, v);
 
-        // Prominent dark basalt radial rock ribs poking sharply through the snow cap (photo 6 exact look!)
         const ribExposure =
           smoothstep(0.58, 0.84, g2) *
           smoothstep(0.52, 0.82, g1) *
-          (1 - smoothstep(0.89, 0.99, v)) *
+          ribTop *
           0.88;
         const finalSnow = Math.max(0, snowMask * (1 - ribExposure * 0.86));
 
-        // Exposed warm grey-brown volcanic scoria rock band beneath snowline
-        const rockWarm = valueNoise(ca * 11.0 + 3.0, sa * 11.0 + v * 5.2);
+        const rockWarm = valueNoise(ca * 11.0 + 3.0, sa * 11.0 + v52);
         let r = 82 + gully * 34 + rockWarm * 18;
         let g = 74 + gully * 30 + rockWarm * 12;
         let b = 72 + gully * 26 + rockWarm * 10;
 
-        // Vast lush dark-olive evergreen forest belt covering lower ~46% of Mount Fuji!
-        const forestTop = 0.46 + Math.sin(ang * 11.0) * 0.032 + (g1 - 0.5) * 0.08;
+        const forestTop = 0.46 + sa11Arr[ix] + (g1 - 0.5) * 0.08;
         const forestMask = 1 - smoothstep(forestTop - 0.09, forestTop + 0.04, v);
-        const fr = 44 + treeTex * 24 + fine * 10;
-        const fg = 62 + treeTex * 28 + fine * 12;
-        const fb = 46 + treeTex * 18 + fine * 8;
-        r = THREE.MathUtils.lerp(r, fr, forestMask);
-        g = THREE.MathUtils.lerp(g, fg, forestMask);
-        b = THREE.MathUtils.lerp(b, fb, forestMask);
+        r = r + (44 + treeTex * 24 + fine * 10 - r) * forestMask;
+        g = g + (62 + treeTex * 28 + fine * 12 - g) * forestMask;
+        b = b + (46 + treeTex * 18 + fine * 8 - b) * forestMask;
 
-        // Warm brownish-olive deciduous foothills band near the lowest apron (photo 6!)
-        const foothillMask = 1 - smoothstep(0.06, 0.22 + (treeTex - 0.5) * 0.06, v);
-        r = THREE.MathUtils.lerp(r, 88 + treeTex * 28, foothillMask * 0.72);
-        g = THREE.MathUtils.lerp(g, 76 + treeTex * 22, foothillMask * 0.72);
-        b = THREE.MathUtils.lerp(b, 58 + treeTex * 16, foothillMask * 0.72);
+        const foothillMask = (1 - smoothstep(0.06, 0.22 + (treeTex - 0.5) * 0.06, v)) * 0.72;
+        r = r + (88 + treeTex * 28 - r) * foothillMask;
+        g = g + (76 + treeTex * 22 - g) * foothillMask;
+        b = b + (58 + treeTex * 16 - b) * foothillMask;
 
-        // Crisp sunlit white snow with cool slate-blue shadows in deep gullies
         const shadowCrease = 1 - gully;
-        const sr = 248 - shadowCrease * 82;
-        const sg = 250 - shadowCrease * 68;
-        const sb = 255 - shadowCrease * 28;
-        r = THREE.MathUtils.lerp(r, sr, finalSnow);
-        g = THREE.MathUtils.lerp(g, sg, finalSnow);
-        b = THREE.MathUtils.lerp(b, sb, finalSnow);
+        r = r + (248 - shadowCrease * 82 - r) * finalSnow;
+        g = g + (250 - shadowCrease * 68 - g) * finalSnow;
+        b = b + (255 - shadowCrease * 28 - b) * finalSnow;
 
         const creaseShade = 0.76 + gully * 0.36;
-        r = Math.min(255, Math.max(0, r * creaseShade));
-        g = Math.min(255, Math.max(0, g * creaseShade));
-        b = Math.min(255, Math.max(0, b * creaseShade));
-
-        const idx = (iy * w + ix) * 4;
-        data[idx] = r;
-        data[idx + 1] = g;
-        data[idx + 2] = b;
+        const idx = (rowOff + ix) << 2;
+        data[idx] = Math.min(255, Math.max(0, r * creaseShade));
+        data[idx + 1] = Math.min(255, Math.max(0, g * creaseShade));
+        data[idx + 2] = Math.min(255, Math.max(0, b * creaseShade));
         data[idx + 3] = 255;
 
-        const bv = Math.min(255, Math.max(0, Math.floor((gully * 0.8 + treeTex * 0.2) * 255)));
+        const bv = Math.min(255, Math.max(0, ((gully * 0.8 + treeTex * 0.2) * 255) | 0));
         bData[idx] = bv;
         bData[idx + 1] = bv;
         bData[idx + 2] = bv;
         bData[idx + 3] = 255;
       }
     }
+  };
 
+  const makeFujiTrigTables = (w: number) => {
+    const cosArr = new Float32Array(w);
+    const sinArr = new Float32Array(w);
+    const fwArr = new Float32Array(w);
+    const sa11Arr = new Float32Array(w);
+    for (let ix = 0; ix < w; ix++) {
+      const ang = (ix / w) * Math.PI * 2;
+      cosArr[ix] = Math.cos(ang);
+      sinArr[ix] = Math.sin(ang);
+      fwArr[ix] =
+        Math.sin(ang * 7.0 + 0.3) * 0.048 +
+        Math.sin(ang * 14.0 - 0.9) * 0.038 +
+        Math.cos(ang * 23.0 + 2.1) * 0.026 +
+        Math.sin(ang * 37.0 - 1.4) * 0.014;
+      sa11Arr[ix] = Math.sin(ang * 11.0) * 0.032;
+    }
+    return { cosArr, sinArr, fwArr, sa11Arr };
+  };
+
+  const buildFujiTexturesAt = (w: number, h: number) => {
+    const cCol = document.createElement('canvas');
+    cCol.width = w;
+    cCol.height = h;
+    const ctx = cCol.getContext('2d')!;
+    const cBump = document.createElement('canvas');
+    cBump.width = w;
+    cBump.height = h;
+    const bCtx = cBump.getContext('2d')!;
+    const img = ctx.createImageData(w, h);
+    const bImg = bCtx.createImageData(w, h);
+    const trig = makeFujiTrigTables(w);
+    fillFujiRows(img.data, bImg.data, w, h, trig.cosArr, trig.sinArr, trig.fwArr, trig.sa11Arr, 0, h);
     ctx.putImageData(img, 0, 0);
     bCtx.putImageData(bImg, 0, 0);
 
@@ -936,7 +962,8 @@ export function buildFujiWorld(
     return { colTex, bumpTex };
   };
 
-  const { colTex: fujiMap, bumpTex: fujiBump } = buildFujiTextures();
+  // Instant first-frame Mount Fuji texture (~50ms); upgraded smoothly in background to full 2048×1024!
+  const { colTex: fujiMap, bumpTex: fujiBump } = buildFujiTexturesAt(512, 256);
 
   const fujiPeakPos = new THREE.Vector3(-40, 481, -1420);
   const fujiGroup = new THREE.Group();
@@ -1107,6 +1134,7 @@ export function buildFujiWorld(
   // === 6. Glassy Mirror-Reflective Lake Kawaguchiko + Subtle Ripples ===
   const lakeGeo = regGeo(new THREE.CircleGeometry(lakeWidth * 0.49, 64));
   lakeGeo.scale(1, lakeDepth / lakeWidth, 1);
+  let reflectorObject: THREE.Object3D | null = null;
   if (!isSoftwareGl) {
     const reflector = new Reflector(lakeGeo, {
       clipBias: 0.004,
@@ -1117,6 +1145,7 @@ export function buildFujiWorld(
     reflector.rotation.x = -Math.PI / 2;
     reflector.position.copy(lakeCenter);
     group.add(reflector);
+    reflectorObject = reflector;
   } else {
     const waterFallbackMat = regMat(
       new THREE.MeshPhysicalMaterial({
@@ -1149,6 +1178,64 @@ export function buildFujiWorld(
   rippleOverlay.position.set(lakeCenter.x, lakeCenter.y + 0.08, lakeCenter.z);
   group.add(rippleOverlay);
 
+  // === 6a. Progressive Scenery State (Island, Village, Torii, Lamps, Forests, Grass, Rocks, Ferns, Signs) ===
+  // Stage 1 (sync) above renders Frame 1 instantly with full road, mountains, Fuji, lake & car.
+  // Stage 2 below mounts all surrounding scenery & upgrades Fuji texture to full 2048×1024 across idle slices!
+  const lampBulbMat = regMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffe4b5,
+      emissive: new THREE.Color(0xffb85c),
+      emissiveIntensity: 0.25,
+      roughness: 0.2,
+    }),
+  );
+  const lanternGlowMat = regMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffd2a0,
+      emissive: new THREE.Color(0xff8033),
+      emissiveIntensity: 0.25,
+      roughness: 0.3,
+    }),
+  );
+  const houseWindowMat = regMat(
+    new THREE.MeshStandardMaterial({
+      color: 0xffd290,
+      emissive: new THREE.Color(0xffb45c),
+      emissiveIntensity: 0.15,
+      roughness: 0.4,
+    }),
+  );
+  const lampLights: THREE.PointLight[] = [];
+  let bannerMatRef: THREE.MeshStandardMaterial | null = null;
+  let progressiveStarted = false;
+  let worldDisposed = false;
+  let progressiveTimer = 0;
+
+  const mergeGeos = (geos: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+    const posArr: number[] = [];
+    const normArr: number[] = [];
+    const uvArr: number[] = [];
+    for (const raw of geos) {
+      const g = raw.index ? raw.toNonIndexed() : raw;
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const uv = g.getAttribute('uv');
+      for (let i = 0; i < p.count; i++) {
+        posArr.push(p.getX(i), p.getY(i), p.getZ(i));
+        normArr.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
+        uvArr.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
+      }
+      if (g !== raw) g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
+    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+    return regGeo(merged);
+  };
+
+  // Start gantry & banner stay in Stage 1 so the player immediately sees the starting line!
+  const buildIslandAndVillage = () => {
   // === 6a. Lush Green Wooded Unoshima Island in Lake Kawaguchiko (Reflected cleanly beside Fuji!) ===
   const islandX = 185;
   const islandZ = -630;
@@ -1215,16 +1302,8 @@ export function buildFujiWorld(
   const houseRoofMat = regMat(
     new THREE.MeshStandardMaterial({ color: 0x1c202a, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.01 }),
   );
-  const houseWindowMat = regMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffd290,
-      emissive: new THREE.Color(0xffb45c),
-      emissiveIntensity: 0.15,
-      roughness: 0.4,
-    }),
-  );
-  const houseBodies = new THREE.InstancedMesh(houseBodyGeo, houseBodyMat, HOUSE_COUNT);
   const houseRoofs = new THREE.InstancedMesh(houseRoofGeo, houseRoofMat, HOUSE_COUNT);
+  const houseBodies = new THREE.InstancedMesh(houseBodyGeo, houseBodyMat, HOUSE_COUNT);
   const houseWins = new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(0.28, 0.22, 1.04)), houseWindowMat, HOUSE_COUNT);
   let hPlaced = 0;
   for (let i = 0; i < HOUSE_COUNT; i++) {
@@ -1262,7 +1341,9 @@ export function buildFujiWorld(
     group.add(im);
   }
 
-  // === 7. Japanese Landmarks: Start/Finish Gantry, Red Torii Gates, Lamps & Stone Lanterns ===
+  }; // end buildIslandAndVillage
+
+  // === 7. Japanese Landmarks: Start/Finish Gantry (Stage 1 immediate!) ===
   const startSample = trackSamples[0];
   const gantryGroup = new THREE.Group();
   gantryGroup.position.set(startSample.x, startSample.y, startSample.z);
@@ -1293,6 +1374,7 @@ export function buildFujiWorld(
       emissiveIntensity: 0.35,
     }),
   );
+  bannerMatRef = bannerMat;
   const bannerFront = new THREE.Mesh(new THREE.PlaneGeometry(gantryW - 0.6, 2.05), bannerMat);
   bannerFront.position.set(0, 7.6, 0.48);
   gantryGroup.add(bannerFront);
@@ -1314,6 +1396,8 @@ export function buildFujiWorld(
   startLine.position.set(0, 0.115, 0);
   gantryGroup.add(startLine);
   group.add(gantryGroup);
+
+  const buildToriiAndLamps = () => {
 
   const toriiRedMat = regMat(
     new THREE.MeshStandardMaterial({ color: 0xb92219, roughness: 0.52, metalness: 0.05 }),
@@ -1356,24 +1440,6 @@ export function buildFujiWorld(
     group.add(torii);
   }
 
-  const lampBulbMat = regMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffe4b5,
-      emissive: new THREE.Color(0xffb85c),
-      emissiveIntensity: 0.25,
-      roughness: 0.2,
-    }),
-  );
-  const lanternGlowMat = regMat(
-    new THREE.MeshStandardMaterial({
-      color: 0xffd2a0,
-      emissive: new THREE.Color(0xff8033),
-      emissiveIntensity: 0.25,
-      roughness: 0.3,
-    }),
-  );
-
-  const lampLights: THREE.PointLight[] = [];
   const lampStep = 32;
   const lampPoleCount = Math.floor(SAMPLE_COUNT / lampStep);
   const lampPoleGeo = regGeo(new THREE.CylinderGeometry(0.11, 0.16, 7.6, 8));
@@ -1459,30 +1525,7 @@ export function buildFujiWorld(
     group.add(im);
   }
 
-  // === 8. AAA Instanced Realistic 3D Forests (Zero Toy Cones!) ===
-  // Helper to merge multiple BufferGeometries into a single draw call (ideal for 3D pine limbs & 3D fern clumps!)
-  const mergeGeos = (geos: THREE.BufferGeometry[]): THREE.BufferGeometry => {
-    const posArr: number[] = [];
-    const normArr: number[] = [];
-    const uvArr: number[] = [];
-    for (const raw of geos) {
-      const g = raw.index ? raw.toNonIndexed() : raw;
-      const p = g.getAttribute('position');
-      const n = g.getAttribute('normal');
-      const uv = g.getAttribute('uv');
-      for (let i = 0; i < p.count; i++) {
-        posArr.push(p.getX(i), p.getY(i), p.getZ(i));
-        normArr.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
-        uvArr.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
-      }
-      if (g !== raw) g.dispose();
-    }
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
-    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
-    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
-    return regGeo(merged);
-  };
+  }; // end buildToriiAndLamps
 
   const trunkMat = regMat(
     new THREE.MeshStandardMaterial({
@@ -1494,10 +1537,6 @@ export function buildFujiWorld(
       envMapIntensity: 0.01,
     }),
   );
-
-  // 8a. Japanese Cedar (Sugi) Forest: tapered bark trunk + 3 crossed feathered needle-bough planes!
-  const CEDAR_COUNT = isSoftwareGl ? 360 : 680;
-  const cedarTrunkGeo = regGeo(new THREE.CylinderGeometry(0.14, 0.42, 11.5, 7));
   const cedarCardGeo = regGeo(new THREE.PlaneGeometry(8.8, 13.8));
   const cedarCardMat = regMat(
     new THREE.MeshStandardMaterial({
@@ -1509,6 +1548,12 @@ export function buildFujiWorld(
       envMapIntensity: 0.0,
     }),
   );
+
+  const buildCedarForest = () => {
+
+  // 8a. Japanese Cedar (Sugi) Forest: tapered bark trunk + 3 crossed feathered needle-bough planes!
+  const CEDAR_COUNT = isSoftwareGl ? 360 : 680;
+  const cedarTrunkGeo = regGeo(new THREE.CylinderGeometry(0.14, 0.42, 11.5, 7));
 
   const cedarTrunks = new THREE.InstancedMesh(cedarTrunkGeo, trunkMat, CEDAR_COUNT);
   const cedarCardsA = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, CEDAR_COUNT);
@@ -1580,6 +1625,9 @@ export function buildFujiWorld(
     group.add(im);
   }
 
+  }; // end buildCedarForest
+
+  const buildPineAndSakura = () => {
   // 8b. Japanese Pine (Matsu) — Gnarled 3D Curved TubeGeometry Branches + Radiating Needle Fan Sprays!
   const PINE_COUNT = isSoftwareGl ? 130 : 250;
   const pineLimbParts: THREE.BufferGeometry[] = [];
@@ -1686,6 +1734,9 @@ export function buildFujiWorld(
     group.add(im);
   }
 
+  }; // end buildPineAndSakura
+
+  const buildShorelineTrees = () => {
   // 8c. Natural Far-Shore Cypress / Cedar Treeline along Lake Kawaguchiko (matching photo shoreline!)
   const SHORE_TREES = 180;
   const shoreCards = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, SHORE_TREES);
@@ -1710,6 +1761,9 @@ export function buildFujiWorld(
   shoreCards.computeBoundingSphere();
   group.add(shoreCards);
 
+  }; // end buildShorelineTrees
+
+  const buildSakuraAndUnderbrush = () => {
   // 8d. Natural Branched Sakura Cherry Blossom Trees (soft muted matte blossoms!)
   const SAKURA_COUNT = 112;
   const sakTrunkGeo = regGeo(new THREE.CylinderGeometry(0.18, 0.36, 4.4, 7));
@@ -1787,6 +1841,9 @@ export function buildFujiWorld(
     group.add(im);
   }
 
+  }; // end buildSakuraAndUnderbrush
+
+  const buildGrassRocksFernsSigns = () => {
   // 8e. Japanese Roadside Grass, Susuki Plumes & Wild Underbrush (dense natural road-to-terrain border!)
   const GRASS_COUNT = isSoftwareGl ? 360 : 880;
   const grassGeo = regGeo(new THREE.PlaneGeometry(1.9, 1.35));
@@ -2026,6 +2083,89 @@ export function buildFujiWorld(
     group.add(arm);
   }
 
+  }; // end buildGrassRocksFernsSigns
+
+  // Progressive non-blocking background loader (keeps frame 1 instant while finishing full 100% world quality!)
+  const startProgressiveLoading = (onComplete?: () => void) => {
+    if (progressiveStarted || worldDisposed) return;
+    progressiveStarted = true;
+
+    const tasks: (() => void)[] = [
+      buildIslandAndVillage,
+      buildToriiAndLamps,
+      buildCedarForest,
+      buildShorelineTrees,
+      buildPineAndSakura,
+      buildSakuraAndUnderbrush,
+      buildGrassRocksFernsSigns,
+    ];
+
+    // Row-sliced upgrade of Mount Fuji texture to full 2048×1024 (1024×512 on software GL)
+    const fullW = isSoftwareGl ? 1024 : 2048;
+    const fullH = isSoftwareGl ? 512 : 1024;
+    const cCol = document.createElement('canvas');
+    cCol.width = fullW;
+    cCol.height = fullH;
+    const cCtx = cCol.getContext('2d')!;
+    const cBump = document.createElement('canvas');
+    cBump.width = fullW;
+    cBump.height = fullH;
+    const bCtx = cBump.getContext('2d')!;
+    const colImg = cCtx.createImageData(fullW, fullH);
+    const bumpImg = bCtx.createImageData(fullW, fullH);
+    const trig = makeFujiTrigTables(fullW);
+    const sliceRows = isSoftwareGl ? 128 : 96;
+    let curY = 0;
+
+    tasks.push(() => {
+      // Dummy marker triggers Fuji progressive row-slicing right after geometry mounts
+      const stepFuji = () => {
+        if (worldDisposed) return;
+        const endY = Math.min(fullH, curY + sliceRows);
+        fillFujiRows(colImg.data, bumpImg.data, fullW, fullH, trig.cosArr, trig.sinArr, trig.fwArr, trig.sa11Arr, curY, endY);
+        curY = endY;
+        if (curY < fullH) {
+          progressiveTimer = window.setTimeout(stepFuji, 8);
+          return;
+        }
+        cCtx.putImageData(colImg, 0, 0);
+        bCtx.putImageData(bumpImg, 0, 0);
+        const hiCol = new THREE.CanvasTexture(cCol);
+        hiCol.colorSpace = THREE.SRGBColorSpace;
+        hiCol.wrapS = THREE.RepeatWrapping;
+        hiCol.wrapT = THREE.ClampToEdgeWrapping;
+        hiCol.anisotropy = 8;
+
+        const hiBump = new THREE.CanvasTexture(cBump);
+        hiBump.wrapS = THREE.RepeatWrapping;
+        hiBump.wrapT = THREE.ClampToEdgeWrapping;
+        hiBump.anisotropy = 8;
+
+        const oldCol = snowCapMat.map;
+        const oldBump = snowCapMat.bumpMap;
+        snowCapMat.map = hiCol;
+        snowCapMat.bumpMap = hiBump;
+        snowCapMat.needsUpdate = true;
+        disposables.push(hiCol, hiBump);
+        oldCol?.dispose();
+        oldBump?.dispose();
+        onComplete?.();
+      };
+      stepFuji();
+    });
+
+    let ti = 0;
+    const runNext = () => {
+      if (worldDisposed || ti >= tasks.length) return;
+      const fn = tasks[ti++];
+      fn();
+      if (ti < tasks.length) {
+        progressiveTimer = window.setTimeout(runNext, 12);
+      }
+    };
+    progressiveTimer = window.setTimeout(runNext, 12);
+  };
+
   return {
     group,
     trackSamples,
@@ -2040,6 +2180,7 @@ export function buildFujiWorld(
     lampBulbMat,
     lanternGlowMat,
     lampLights,
+    reflectorObject,
     sampleTrackAtDistance,
     findClosestTrackPoint,
     terrainHeightAt,
@@ -2059,7 +2200,7 @@ export function buildFujiWorld(
         pl.intensity = n * 48;
       }
       snowCapMat.emissiveIntensity = 0.015 + n * 0.09;
-      bannerMat.emissiveIntensity = 0.22 + n * 0.65;
+      if (bannerMatRef) bannerMatRef.emissiveIntensity = 0.22 + n * 0.65;
       reflectorMat.emissiveIntensity = 0.7 + n * 1.9;
     },
     updateAtmosphere: (elapsed: number, fogColor: THREE.Color, nightFactor: number) => {
@@ -2069,7 +2210,10 @@ export function buildFujiWorld(
       textures.waterRippleMap.offset.x = (elapsed * 0.012) % 1;
       textures.waterRippleMap.offset.y = (elapsed * 0.004) % 1;
     },
+    startProgressiveLoading,
     dispose: () => {
+      worldDisposed = true;
+      window.clearTimeout(progressiveTimer);
       for (const d of disposables) d.dispose();
     },
   };

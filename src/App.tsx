@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
-import { FujiGameEngine } from './game/engine';
+import type { FujiGameEngine } from './game/engine';
 import { GameHud } from './components/GameHud';
 import { GameConfig, GamePhase, HudSnapshot, MinimapPoint } from './game/types';
 
@@ -60,20 +60,25 @@ export default function App() {
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
+    let cancelled = false;
 
-    const engine = new FujiGameEngine(mount, {
-      onHudUpdate: (snapshot) => setHud(snapshot),
-      onPhaseChange: (nextPhase) => setPhase(nextPhase),
-      onConfigChange: (partial) => setConfig((prev) => ({ ...prev, ...partial })),
-      onWorldReady: (points, lengthM) => {
-        setMinimapPoints(points);
-        setTrackLengthM(lengthM);
-      },
+    import('./game/engine').then(({ FujiGameEngine }) => {
+      if (cancelled) return;
+      const engine = new FujiGameEngine(mount, {
+        onHudUpdate: (snapshot) => setHud(snapshot),
+        onPhaseChange: (nextPhase) => setPhase(nextPhase),
+        onConfigChange: (partial) => setConfig((prev) => ({ ...prev, ...partial })),
+        onWorldReady: (points, lengthM) => {
+          setMinimapPoints(points);
+          setTrackLengthM(lengthM);
+        },
+      });
+      engineRef.current = engine;
     });
-    engineRef.current = engine;
 
     return () => {
-      engine.dispose();
+      cancelled = true;
+      engineRef.current?.dispose();
       engineRef.current = null;
     };
   }, []);
