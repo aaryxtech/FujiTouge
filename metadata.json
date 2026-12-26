@@ -1,0 +1,6 @@
+{
+  "name": "Fuji Touge M4",
+  "description": "A realistic 3D driving experience featuring a custom red BMW M4 Competition on a 2km Mount Fuji mountain circuit with dynamic weather, day-night cycle, realistic engine audio, and full vehicle physics.",
+  "requestFramePermissions": [],
+  "majorCapabilities": ["MAJOR_CAPABILITY_SERVER_SIDE_GEMINI_API"]
+}
