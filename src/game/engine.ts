@@ -63,7 +63,7 @@ export class FujiGameEngine {
   private phase: GamePhase = 'title';
   private config: GameConfig = {
     weatherMode: 'clear',
-    timeMode: 'sunset',
+    timeMode: 'day',
     cameraMode: 'chase',
     headlightsAuto: true,
     headlightsManualOn: true,
@@ -79,10 +79,10 @@ export class FujiGameEngine {
   private shiftDownPending = false;
   private touchInput: Partial<CarInput> = {};
 
-  // Orbit photo camera state
-  private orbitYaw = Math.PI * 0.78;
-  private orbitPitch = 0.24;
-  private orbitDist = 6.8;
+  // Orbit photo camera state (opens on classic front 3/4 BMW M4 showcase angle!)
+  private orbitYaw = Math.PI * 0.21;
+  private orbitPitch = 0.16;
+  private orbitDist = 6.0;
   private isDragging = false;
   private lastPointerX = 0;
   private lastPointerY = 0;
@@ -119,7 +119,7 @@ export class FujiGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.04;
+    this.renderer.toneMappingExposure = 1.03;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -152,16 +152,16 @@ export class FujiGameEngine {
     this.particles = new ParticleSystem(this.textures);
     this.scene.add(this.particles.group);
 
-    // 5. GPU Post-Processing (Selective High-Threshold Bloom for headlights, taillights & sun glints)
+    // 5. GPU Post-Processing (Subtle Natural High-Threshold Bloom — zero washed-out snow or glow!)
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.18, 0.42, 1.08);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.12, 0.36, 1.24);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
 
-      // Dynamic CubeCamera for crisp real-world sky/Fuji reflections across M4 paint!
-      this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(128, {
+      // Higher-res dynamic CubeCamera for crisp real-world sky/Fuji/forest reflections across M4 paint!
+      this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(256, {
         generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter,
         type: THREE.HalfFloatType,
@@ -434,9 +434,10 @@ export class FujiGameEngine {
     rl.spinGroup.rotation.x = p.wheelSpin;
     rr.spinGroup.rotation.x = p.wheelSpin;
 
-    // Active lights, brake glow & exhaust flame flash
+    // Active lights, brake glow, reverse lights & exhaust flame flash
     this.carModel.setHeadlights(this.areHeadlightsOn());
     this.carModel.setBraking(p.isBraking ? 1 : 0);
+    this.carModel.setReversing(p.gear === -1);
     this.carModel.setBrakeHeat(p.brakeHeat);
     this.carModel.setExhaustFlame(p.exhaustFlameIntensity);
     this.carModel.setWetness(this.env.state.wetness);
@@ -465,18 +466,18 @@ export class FujiGameEngine {
     const cosH = Math.cos(p.heading);
 
     if (this.phase === 'title') {
-      // Breathtaking hero showcase orbit highlighting the red/black-striped M4 & Mount Fuji behind it!
+      // Classic front three-quarter automotive showcase orbit highlighting the Isle of Man Green M4!
       if (!this.isDragging) {
-        this.orbitYaw = Math.PI * 0.78 + Math.sin(this.elapsed * 0.16) * 0.42;
-        this.orbitPitch = 0.20 + Math.sin(this.elapsed * 0.12) * 0.04;
+        this.orbitYaw = Math.PI * 0.21 + Math.sin(this.elapsed * 0.14) * 0.34;
+        this.orbitPitch = 0.16 + Math.sin(this.elapsed * 0.11) * 0.03;
       }
-      const dist = 6.2;
+      const dist = 5.75;
       const cx = p.position.x + Math.sin(this.orbitYaw + p.heading) * Math.cos(this.orbitPitch) * dist;
-      const cy = p.position.y + Math.sin(this.orbitPitch) * dist + 0.65;
+      const cy = p.position.y + Math.sin(this.orbitPitch) * dist + 0.56;
       const cz = p.position.z + Math.cos(this.orbitYaw + p.heading) * Math.cos(this.orbitPitch) * dist;
       this.camPos.set(cx, cy, cz);
-      this.camLook.set(p.position.x, p.position.y + 0.85, p.position.z);
-      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 48, 5, dt);
+      this.camLook.set(p.position.x, p.position.y + 0.72, p.position.z);
+      this.camera.fov = THREE.MathUtils.damp(this.camera.fov, 44, 5, dt);
       this.camera.updateProjectionMatrix();
       this.camera.position.copy(this.camPos);
       this.camera.lookAt(this.camLook);
@@ -530,22 +531,23 @@ export class FujiGameEngine {
       this.camLook.lerp(this._vecB, 1 - Math.exp(-dt * 12));
       targetFov = 60 + (p.absSpeed / 78) * 14;
     } else {
-      // Dynamic default Chase Cam with drift swing & speed FOV warp
-      const driftSwing = THREE.MathUtils.clamp(-p.driftAngleRad * 0.72, -0.45, 0.45);
+      // Dynamic default Chase Cam with drift swing, smooth throttle pull-back & speed FOV warp
+      const driftSwing = THREE.MathUtils.clamp(-p.driftAngleRad * 0.65, -0.42, 0.42);
       const ang = p.heading + driftSwing;
       const sA = Math.sin(ang);
       const cA = Math.cos(ang);
-      const dist = 6.35 + (p.absSpeed / 78) * 1.15;
-      this._vecA.set(p.position.x - sA * dist, p.position.y + 2.32, p.position.z - cA * dist);
-      this._vecB.set(p.position.x + sinH * 9, p.position.y + 1.05, p.position.z + cosH * 9);
-      this.camPos.lerp(this._vecA, 1 - Math.exp(-dt * 8.5));
-      this.camLook.lerp(this._vecB, 1 - Math.exp(-dt * 11.5));
-      targetFov = 58 + (p.absSpeed / 78) * 15;
+      const accelPull = p.throttleApplied * 0.35 - (p.isBraking ? 0.28 : 0);
+      const dist = 6.25 + (p.absSpeed / 78) * 1.1 + accelPull;
+      this._vecA.set(p.position.x - sA * dist, p.position.y + 2.28, p.position.z - cA * dist);
+      this._vecB.set(p.position.x + sinH * 9.5, p.position.y + 1.02, p.position.z + cosH * 9.5);
+      this.camPos.lerp(this._vecA, 1 - Math.exp(-dt * 8.2));
+      this.camLook.lerp(this._vecB, 1 - Math.exp(-dt * 11.2));
+      targetFov = 58 + (p.absSpeed / 78) * 13;
     }
 
-    // Apply decaying camera shake (impacts + high-speed rumble + gravel)
-    const gravelShake = p.surface === 'gravel' && p.absSpeed > 6 ? 0.045 : 0;
-    const speedShake = p.absSpeed > 52 ? ((p.absSpeed - 52) / 30) * 0.02 : 0;
+    // Apply decaying camera shake (impacts + gentle rumble + gravel)
+    const gravelShake = p.surface === 'gravel' && p.absSpeed > 6 ? 0.03 : 0;
+    const speedShake = p.absSpeed > 52 ? ((p.absSpeed - 52) / 30) * 0.012 : 0;
     const totalShake = this.camShake + gravelShake + speedShake;
     if (totalShake > 0.002) {
       this._vecC.set(

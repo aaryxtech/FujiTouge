@@ -27,7 +27,7 @@ const INITIAL_HUD: HudSnapshot = {
   carNormY: 0.5,
   carHeadingRad: 0,
   activeWeather: 'clear',
-  timeOfDay: 0.72,
+  timeOfDay: 0.56,
   headlightsOn: false,
   absActive: false,
   tcsActive: false,
@@ -35,7 +35,7 @@ const INITIAL_HUD: HudSnapshot = {
 
 const INITIAL_CONFIG: GameConfig = {
   weatherMode: 'clear',
-  timeMode: 'sunset',
+  timeMode: 'day',
   cameraMode: 'chase',
   headlightsAuto: true,
   headlightsManualOn: true,

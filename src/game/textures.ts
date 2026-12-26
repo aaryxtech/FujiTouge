@@ -47,25 +47,38 @@ export interface ProceduralTextureSet {
   gaugeScreen: THREE.CanvasTexture;
   hoodStripeMap: THREE.CanvasTexture;
   trunkStripeMap: THREE.CanvasTexture;
+  tireTreadMap: THREE.CanvasTexture;
+  tireTreadNormal: THREE.CanvasTexture;
+  honeycombMap: THREE.CanvasTexture;
+  honeycombNormal: THREE.CanvasTexture;
 
   // Road & Track
   asphaltMap: THREE.CanvasTexture;
   asphaltRoughness: THREE.CanvasTexture;
   asphaltBump: THREE.CanvasTexture;
+  asphaltNormal: THREE.CanvasTexture;
   curbMap: THREE.CanvasTexture;
   gantryBanner: THREE.CanvasTexture;
+  signCurveChevron: THREE.CanvasTexture;
+  signSpeed60: THREE.CanvasTexture;
+  signRouteBadge: THREE.CanvasTexture;
 
   // Terrain & Nature
   rockMap: THREE.CanvasTexture;
   rockBump: THREE.CanvasTexture;
+  rockNormal: THREE.CanvasTexture;
   groundDetailMap: THREE.CanvasTexture;
   groundDetailBump: THREE.CanvasTexture;
+  groundDetailNormal: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
   barkBump: THREE.CanvasTexture;
+  barkNormal: THREE.CanvasTexture;
   cedarBoughMap: THREE.CanvasTexture;
   pineBoughMap: THREE.CanvasTexture;
+  pineNeedleFanMap: THREE.CanvasTexture;
   sakuraBlossomMap: THREE.CanvasTexture;
   grassTuftMap: THREE.CanvasTexture;
+  fernFrondMap: THREE.CanvasTexture;
   waterRippleMap: THREE.CanvasTexture;
 
   // Particles
@@ -85,6 +98,57 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     return t;
   };
   const aniso = Math.min(Math.max(maxAnisotropy, 1), 16);
+
+  // Tangent-space Sobel normal-map converter from grayscale height canvas (real PBR relief!)
+  const heightToNormal = (
+    srcCanvas: HTMLCanvasElement,
+    strength: number,
+    repeatX = 1,
+    repeatY = 1,
+    wrap: THREE.Wrapping = THREE.RepeatWrapping,
+  ): THREE.CanvasTexture => {
+    const w = srcCanvas.width;
+    const h = srcCanvas.height;
+    const sCtx = srcCanvas.getContext('2d')!;
+    const src = sCtx.getImageData(0, 0, w, h).data;
+    const [nc, nCtx] = makeCanvas(w, h);
+    const dst = nCtx.createImageData(w, h);
+    const dd = dst.data;
+
+    const sample = (x: number, y: number) => {
+      const wx = ((x % w) + w) % w;
+      const wy = ((y % h) + h) % h;
+      return src[(wy * w + wx) * 4] / 255;
+    };
+
+    for (let y = 0; y < h; y++) {
+      for (let x = 0; x < w; x++) {
+        const tl = sample(x - 1, y - 1);
+        const t = sample(x, y - 1);
+        const tr = sample(x + 1, y - 1);
+        const l = sample(x - 1, y);
+        const r = sample(x + 1, y);
+        const bl = sample(x - 1, y + 1);
+        const b = sample(x, y + 1);
+        const br = sample(x + 1, y + 1);
+
+        const dX = (tr + 2 * r + br - (tl + 2 * l + bl)) * strength;
+        const dY = (bl + 2 * b + br - (tl + 2 * t + tr)) * strength;
+        const nx = -dX;
+        const ny = -dY;
+        const nz = 1.0;
+        const inv = 1 / Math.hypot(nx, ny, nz);
+
+        const idx = (y * w + x) * 4;
+        dd[idx] = Math.round((nx * inv * 0.5 + 0.5) * 255);
+        dd[idx + 1] = Math.round((ny * inv * 0.5 + 0.5) * 255);
+        dd[idx + 2] = Math.round((nz * inv * 0.5 + 0.5) * 255);
+        dd[idx + 3] = 255;
+      }
+    }
+    nCtx.putImageData(dst, 0, 0);
+    return reg(configureTexture(new THREE.CanvasTexture(nc), aniso, false, repeatX, repeatY, wrap));
+  };
 
   // 1. Carbon Fiber 2x2 Twill Weave (Color, Roughness, Bump)
   const [cColor, ccCtx] = makeCanvas(256, 256);
@@ -414,81 +478,179 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   const hoodStripeMap = paintHood(true);
   const trunkStripeMap = paintHood(false);
 
-  // 9. Japanese Touge Asphalt (Albedo, Roughness with subtle puddles, Bump)
-  const [aC, aCtx] = makeCanvas(512, 512);
-  const [aR, arCtx] = makeCanvas(512, 512);
-  const [aB, abCtx] = makeCanvas(512, 512);
-  aCtx.fillStyle = '#25282e';
-  aCtx.fillRect(0, 0, 512, 512);
-  arCtx.fillStyle = '#c8c8c8'; // rough dry baseline
-  arCtx.fillRect(0, 0, 512, 512);
-  abCtx.fillStyle = '#808080';
-  abCtx.fillRect(0, 0, 512, 512);
+  // 8b. Performance Michelin-style Tire Tread & Sidewall Texture + Normal
+  const [trC, trCtx] = makeCanvas(256, 256);
+  const [trH, trhCtx] = makeCanvas(256, 256);
+  trCtx.fillStyle = '#181a1e';
+  trCtx.fillRect(0, 0, 256, 256);
+  trhCtx.fillStyle = '#b0b0b0';
+  trhCtx.fillRect(0, 0, 256, 256);
+  // Circumferential rain grooves
+  for (const gx of [68, 108, 148, 188]) {
+    trCtx.fillStyle = '#090a0c';
+    trCtx.fillRect(gx, 0, 12, 256);
+    trhCtx.fillStyle = '#202020';
+    trhCtx.fillRect(gx, 0, 12, 256);
+  }
+  // Angled shoulder sipes
+  for (let y = 0; y < 256; y += 22) {
+    trCtx.strokeStyle = '#0c0d10';
+    trCtx.lineWidth = 4;
+    trhCtx.strokeStyle = '#2a2a2a';
+    trhCtx.lineWidth = 4;
+    trCtx.beginPath();
+    trhCtx.beginPath();
+    trCtx.moveTo(14, y);
+    trCtx.lineTo(66, y + 14);
+    trCtx.moveTo(242, y);
+    trCtx.lineTo(190, y + 14);
+    trhCtx.moveTo(14, y);
+    trhCtx.lineTo(66, y + 14);
+    trhCtx.moveTo(242, y);
+    trhCtx.lineTo(190, y + 14);
+    trCtx.stroke();
+    trhCtx.stroke();
+  }
+  const tireTreadMap = reg(configureTexture(new THREE.CanvasTexture(trC), aniso, true, 1, 8));
+  const tireTreadNormal = heightToNormal(trH, 2.2, 1, 8);
 
-  // Aggregate mineral grain
-  for (let i = 0; i < 24000; i++) {
-    const x = hash2D(i * 1.13, 0.7) * 512;
-    const y = hash2D(i * 0.77, 2.3) * 512;
-    const v = 26 + Math.floor(hash2D(i, 9.1) * 34);
-    const sz = hash2D(i, 4.4) > 0.85 ? 2 : 1.2;
+  // 8c. Hexagonal Honeycomb Bumper Air-Intake Mesh (matches G82 M4 lower fascia!)
+  const [hcC, hcCtx] = makeCanvas(256, 256);
+  const [hcH, hchCtx] = makeCanvas(256, 256);
+  hcCtx.fillStyle = '#050608';
+  hcCtx.fillRect(0, 0, 256, 256);
+  hchCtx.fillStyle = '#141414';
+  hchCtx.fillRect(0, 0, 256, 256);
+  const hexR = 14;
+  const hexW = hexR * Math.sqrt(3);
+  const hexStepY = hexR * 1.5;
+  hcCtx.strokeStyle = '#1d2128';
+  hcCtx.lineWidth = 3.2;
+  hchCtx.strokeStyle = '#d8d8d8';
+  hchCtx.lineWidth = 3.5;
+  for (let row = -1; row < 15; row++) {
+    for (let col = -1; col < 15; col++) {
+      const cx = col * hexW + (row % 2 === 0 ? 0 : hexW * 0.5);
+      const cy = row * hexStepY;
+      hcCtx.beginPath();
+      hchCtx.beginPath();
+      for (let k = 0; k < 6; k++) {
+        const a = (Math.PI / 3) * k + Math.PI / 6;
+        const px = cx + Math.cos(a) * hexR;
+        const py = cy + Math.sin(a) * hexR;
+        if (k === 0) {
+          hcCtx.moveTo(px, py);
+          hchCtx.moveTo(px, py);
+        } else {
+          hcCtx.lineTo(px, py);
+          hchCtx.lineTo(px, py);
+        }
+      }
+      hcCtx.closePath();
+      hchCtx.closePath();
+      hcCtx.stroke();
+      hchCtx.stroke();
+    }
+  }
+  const honeycombMap = reg(configureTexture(new THREE.CanvasTexture(hcC), aniso, true, 2, 1));
+  const honeycombNormal = heightToNormal(hcH, 2.4, 2, 1);
+
+  // 9. Photorealistic 1024×1024 Japanese Paved Asphalt (matches attached road photo!)
+  const AS = 1024;
+  const [aC, aCtx] = makeCanvas(AS, AS);
+  const [aR, arCtx] = makeCanvas(AS, AS);
+  const [aB, abCtx] = makeCanvas(AS, AS);
+  aCtx.fillStyle = '#31353b';
+  aCtx.fillRect(0, 0, AS, AS);
+  arCtx.fillStyle = '#cfcfcf';
+  arCtx.fillRect(0, 0, AS, AS);
+  abCtx.fillStyle = '#808080';
+  abCtx.fillRect(0, 0, AS, AS);
+
+  // Macro weathered asphalt tonal mottling
+  for (let i = 0; i < 420; i++) {
+    const x = hash2D(i * 0.71, 2.1) * AS;
+    const y = hash2D(i * 1.19, 3.7) * AS;
+    const rx = 18 + hash2D(i, 6.3) * 65;
+    const ry = 32 + hash2D(i, 8.1) * 110;
+    const shade = 40 + Math.floor(hash2D(i, 4.9) * 24);
+    aCtx.fillStyle = `rgba(${shade},${shade + 2},${shade + 5},0.14)`;
+    aCtx.beginPath();
+    aCtx.ellipse(x, y, rx, ry, 0, 0, Math.PI * 2);
+    aCtx.fill();
+  }
+
+  // Dense crushed-stone mineral aggregate visible right in front of the car!
+  for (let i = 0; i < 95000; i++) {
+    const x = hash2D(i * 1.13, 0.7) * AS;
+    const y = hash2D(i * 0.77, 2.3) * AS;
+    const v = 32 + Math.floor(hash2D(i, 9.1) * 62);
+    const sz = hash2D(i, 4.4) > 0.82 ? 2.4 : 1.5;
     aCtx.fillStyle = `rgb(${v},${v + 2},${v + 5})`;
     aCtx.fillRect(x, y, sz, sz);
-
-    const bv = 90 + Math.floor(hash2D(i, 12.7) * 75);
+    const bv = 72 + Math.floor(hash2D(i, 12.7) * 115);
     abCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
     abCtx.fillRect(x, y, sz, sz);
   }
-  // Darker tire-worn wheel tracks
+
+  // Polished darker longitudinal wheel tracks matching reference road sheen!
   const drawTrack = (cx: number) => {
-    const tg = aCtx.createLinearGradient(cx - 56, 0, cx + 56, 0);
+    const tg = aCtx.createLinearGradient(cx - 125, 0, cx + 125, 0);
     tg.addColorStop(0, 'rgba(0,0,0,0)');
-    tg.addColorStop(0.5, 'rgba(10,12,16,0.34)');
+    tg.addColorStop(0.5, 'rgba(12,14,18,0.32)');
     tg.addColorStop(1, 'rgba(0,0,0,0)');
     aCtx.fillStyle = tg;
-    aCtx.fillRect(cx - 56, 0, 112, 512);
+    aCtx.fillRect(cx - 125, 0, 250, AS);
 
-    const rg = arCtx.createLinearGradient(cx - 56, 0, cx + 56, 0);
-    rg.addColorStop(0, 'rgba(200,200,200,0)');
-    rg.addColorStop(0.5, 'rgba(90,90,90,0.45)');
-    rg.addColorStop(1, 'rgba(200,200,200,0)');
+    const rg = arCtx.createLinearGradient(cx - 125, 0, cx + 125, 0);
+    rg.addColorStop(0, 'rgba(205,205,205,0)');
+    rg.addColorStop(0.5, 'rgba(72,72,72,0.68)');
+    rg.addColorStop(1, 'rgba(205,205,205,0)');
     arCtx.fillStyle = rg;
-    arCtx.fillRect(cx - 56, 0, 112, 512);
+    arCtx.fillRect(cx - 125, 0, 250, AS);
   };
-  drawTrack(158);
-  drawTrack(354);
+  drawTrack(300);
+  drawTrack(724);
 
-  // Subtle puddle roughness variation patches for gorgeous wet sheen
-  for (let p = 0; p < 16; p++) {
-    const px = hash2D(p, 5.5) * 512;
-    const py = hash2D(p, 7.1) * 512;
-    const rad = 28 + hash2D(p, 8.2) * 44;
-    const pg = arCtx.createRadialGradient(px, py, 2, px, py, rad);
-    pg.addColorStop(0, 'rgba(30,30,30,0.5)');
-    pg.addColorStop(1, 'rgba(200,200,200,0)');
-    arCtx.fillStyle = pg;
-    arCtx.beginPath();
-    arCtx.arc(px, py, rad, 0, Math.PI * 2);
-    arCtx.fill();
+  // Subtle hair-line tar-sealed cracks
+  aCtx.strokeStyle = 'rgba(12,13,16,0.52)';
+  aCtx.lineWidth = 2.0;
+  for (let c = 0; c < 14; c++) {
+    let cx = 120 + hash2D(c, 5.1) * 784;
+    let cy = hash2D(c, 8.8) * AS;
+    aCtx.beginPath();
+    aCtx.moveTo(cx, cy);
+    for (let s = 0; s < 10; s++) {
+      cx += (hash2D(c * 13 + s, 1.4) - 0.5) * 28;
+      cy += 18 + hash2D(c * 13 + s, 2.7) * 32;
+      aCtx.lineTo(cx, cy);
+    }
+    aCtx.stroke();
   }
 
-  // Crisp Japanese road markings: white outer shoulders
-  aCtx.fillStyle = 'rgba(232,236,240,0.88)';
-  aCtx.fillRect(20, 0, 10, 512);
-  aCtx.fillRect(482, 0, 10, 512);
-  // Subtle red-white shoulder edge strips
-  aCtx.fillStyle = 'rgba(220,224,230,0.22)';
-  aCtx.fillRect(36, 0, 4, 512);
-  aCtx.fillRect(472, 0, 4, 512);
-
-  // Center dashed white + subtle amber touge median
-  aCtx.fillStyle = 'rgba(245,180,45,0.88)';
-  for (let y = 0; y < 512; y += 128) {
-    aCtx.fillRect(250, y + 12, 4, 82);
-    aCtx.fillRect(258, y + 12, 4, 82);
+  // Realistic weathered white shoulder lines + subtle amber touge median stripes
+  const drawWeatheredLine = (x: number, y: number, w: number, h: number, color: string) => {
+    aCtx.fillStyle = color;
+    aCtx.fillRect(x, y, w, h);
+    // Tiny aggregate specks poking through painted line for authentic realism
+    for (let k = 0; k < Math.floor((w * h) * 0.08); k++) {
+      const px = x + hash2D(k * 1.3 + x, y + 0.7) * w;
+      const py = y + hash2D(k * 0.9 + y, x + 2.1) * h;
+      aCtx.fillStyle = 'rgba(46,50,56,0.58)';
+      aCtx.fillRect(px, py, 2.2, 2.2);
+    }
+  };
+  drawWeatheredLine(42, 0, 18, AS, 'rgba(228,232,236,0.88)');
+  drawWeatheredLine(AS - 60, 0, 18, AS, 'rgba(228,232,236,0.88)');
+  for (let y = 0; y < AS; y += 256) {
+    drawWeatheredLine(498, y + 24, 10, 152, 'rgba(232,182,78,0.86)');
+    drawWeatheredLine(516, y + 24, 10, 152, 'rgba(232,182,78,0.86)');
   }
+
   const asphaltMap = reg(configureTexture(new THREE.CanvasTexture(aC), aniso, true, 1, 1));
   const asphaltRoughness = reg(configureTexture(new THREE.CanvasTexture(aR), aniso, false, 1, 1));
   const asphaltBump = reg(configureTexture(new THREE.CanvasTexture(aB), aniso, false, 1, 1));
+  const asphaltNormal = heightToNormal(aB, 1.85, 1, 1);
 
   // 10. Red & White Apex Rumble Curb
   const [cuC, cuCtx] = makeCanvas(256, 256);
@@ -532,119 +694,199 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     configureTexture(new THREE.CanvasTexture(gbC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 12. Layered Volcanic Rock & Organic Terrain Texture (crisp basalt strata + moss/soil grain)
+  // 11b. Japanese Road Signage (Chevron curve warning, Speed Limit 60, Route 139 Fuji)
+  const [chC, chCtx] = makeCanvas(256, 256);
+  chCtx.fillStyle = '#e6aa14';
+  chCtx.fillRect(0, 0, 256, 256);
+  chCtx.strokeStyle = '#141518';
+  chCtx.lineWidth = 10;
+  chCtx.strokeRect(6, 6, 244, 244);
+  chCtx.fillStyle = '#141518';
+  chCtx.beginPath();
+  chCtx.moveTo(56, 36);
+  chCtx.lineTo(132, 36);
+  chCtx.lineTo(208, 128);
+  chCtx.lineTo(132, 220);
+  chCtx.lineTo(56, 220);
+  chCtx.lineTo(132, 128);
+  chCtx.closePath();
+  chCtx.fill();
+  const signCurveChevron = reg(
+    configureTexture(new THREE.CanvasTexture(chC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  const [spC2, spCtx2] = makeCanvas(256, 256);
+  spCtx2.clearRect(0, 0, 256, 256);
+  spCtx2.beginPath();
+  spCtx2.arc(128, 128, 118, 0, Math.PI * 2);
+  spCtx2.fillStyle = '#f2f4f6';
+  spCtx2.fill();
+  spCtx2.lineWidth = 22;
+  spCtx2.strokeStyle = '#c81d25';
+  spCtx2.stroke();
+  spCtx2.fillStyle = '#121c38';
+  spCtx2.font = 'bold 110px sans-serif';
+  spCtx2.textAlign = 'center';
+  spCtx2.textBaseline = 'middle';
+  spCtx2.fillText('60', 128, 134);
+  const signSpeed60 = reg(
+    configureTexture(new THREE.CanvasTexture(spC2), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  const [rtC, rtCtx] = makeCanvas(512, 256);
+  rtCtx.fillStyle = '#0e4280';
+  rtCtx.fillRect(0, 0, 512, 256);
+  rtCtx.strokeStyle = '#f4f6f9';
+  rtCtx.lineWidth = 10;
+  rtCtx.strokeRect(10, 10, 492, 236);
+  rtCtx.fillStyle = '#f4f6f9';
+  rtCtx.font = 'bold 58px sans-serif';
+  rtCtx.textAlign = 'center';
+  rtCtx.fillText('富士山  Mt. Fuji', 256, 98);
+  rtCtx.font = 'bold 42px sans-serif';
+  rtCtx.fillText('河口湖  139 ↑', 256, 178);
+  const signRouteBadge = reg(
+    configureTexture(new THREE.CanvasTexture(rtC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 12. Stratified Mossy Granite/Basalt Rock + Real Normal Map (matches photo 5!)
   const [rkC, rkCtx] = makeCanvas(512, 512);
   const [rkB, rkbCtx] = makeCanvas(512, 512);
-  rkCtx.fillStyle = '#6f716d';
+  rkCtx.fillStyle = '#6d706b';
   rkCtx.fillRect(0, 0, 512, 512);
-  rkbCtx.fillStyle = '#808080';
+  rkbCtx.fillStyle = '#7f7f7f';
   rkbCtx.fillRect(0, 0, 512, 512);
-  // Soft layered rock strata bands
-  for (let y = 0; y < 512; y += 2) {
-    const wave = Math.sin(y * 0.045) * 8 + Math.cos(y * 0.13) * 4;
-    const tone = Math.round(112 + wave);
-    rkCtx.fillStyle = `rgb(${tone},${tone + 1},${tone - 2})`;
-    rkCtx.fillRect(0, y, 512, 2);
+  for (let y = 0; y < 512; y += 3) {
+    const wave = Math.sin(y * 0.05) * 14 + Math.cos(y * 0.14) * 7;
+    const tone = Math.round(108 + wave);
+    rkCtx.fillStyle = `rgb(${tone},${tone + 2},${tone - 1})`;
+    rkCtx.fillRect(0, y, 512, 3);
+    rkbCtx.fillStyle = `rgb(${Math.round(128 + wave * 2.2)},${Math.round(128 + wave * 2.2)},${Math.round(128 + wave * 2.2)})`;
+    rkbCtx.fillRect(0, y, 512, 3);
   }
-  for (let i = 0; i < 16000; i++) {
+  for (let i = 0; i < 14000; i++) {
     const x = hash2D(i * 0.61, 3.1) * 512;
     const y = hash2D(i * 0.89, 1.7) * 512;
-    const rad = 1.5 + hash2D(i, 6.2) * 5.5;
-    const d = Math.floor(hash2D(i, 2.2) * 54) - 27;
-    rkCtx.fillStyle = `rgba(${124 + d},${125 + d},${120 + d},0.48)`;
+    const rad = 1.6 + hash2D(i, 6.2) * 7.2;
+    const d = Math.floor(hash2D(i, 2.2) * 58) - 29;
+    const isMoss = hash2D(i, 9.7) > 0.78;
+    rkCtx.fillStyle = isMoss
+      ? `rgba(${78 + (d >> 1)},${94 + (d >> 1)},${46},0.42)`
+      : `rgba(${120 + d},${122 + d},${119 + d},0.48)`;
     rkCtx.beginPath();
-    rkCtx.ellipse(x, y, rad * 1.4, rad * 0.72, hash2D(i, 4.1) * Math.PI, 0, Math.PI * 2);
+    rkCtx.ellipse(x, y, rad * 1.45, rad * 0.68, hash2D(i, 4.1) * 0.4, 0, Math.PI * 2);
     rkCtx.fill();
-    rkbCtx.fillStyle = `rgba(${128 + d * 2},${128 + d * 2},${128 + d * 2},0.45)`;
+    rkbCtx.fillStyle = `rgba(${128 + d * 2},${128 + d * 2},${128 + d * 2},0.46)`;
     rkbCtx.beginPath();
-    rkbCtx.ellipse(x, y, rad * 1.4, rad * 0.72, hash2D(i, 4.1) * Math.PI, 0, Math.PI * 2);
+    rkbCtx.ellipse(x, y, rad * 1.45, rad * 0.68, hash2D(i, 4.1) * 0.4, 0, Math.PI * 2);
     rkbCtx.fill();
   }
-  // Fine fracture cracks
-  for (let i = 0; i < 65; i++) {
+  // Bold layered fracture fissures
+  for (let i = 0; i < 95; i++) {
     const sx = hash2D(i, 8.3) * 512;
     const sy = hash2D(i, 9.7) * 512;
-    rkCtx.strokeStyle = 'rgba(30,32,34,0.28)';
-    rkbCtx.strokeStyle = 'rgba(20,20,20,0.45)';
-    rkCtx.lineWidth = 1.4;
-    rkbCtx.lineWidth = 2.0;
+    rkCtx.strokeStyle = 'rgba(24,26,28,0.44)';
+    rkbCtx.strokeStyle = 'rgba(18,18,18,0.68)';
+    rkCtx.lineWidth = 1.6 + hash2D(i, 1.5) * 1.6;
+    rkbCtx.lineWidth = 2.8;
     rkCtx.beginPath();
     rkbCtx.beginPath();
     rkCtx.moveTo(sx, sy);
     rkbCtx.moveTo(sx, sy);
     let cx = sx;
     let cy = sy;
-    for (let s = 0; s < 5; s++) {
-      cx += (hash2D(i * 7 + s, 1.1) - 0.5) * 44;
-      cy += (hash2D(i * 7 + s, 2.3) - 0.5) * 32;
+    for (let s = 0; s < 6; s++) {
+      cx += (hash2D(i * 7 + s, 1.1) - 0.35) * 54;
+      cy += (hash2D(i * 7 + s, 2.3) - 0.5) * 20;
       rkCtx.lineTo(cx, cy);
       rkbCtx.lineTo(cx, cy);
     }
     rkCtx.stroke();
     rkbCtx.stroke();
   }
-  const rockMap = reg(configureTexture(new THREE.CanvasTexture(rkC), aniso, true, 24, 24));
-  const rockBump = reg(configureTexture(new THREE.CanvasTexture(rkB), aniso, false, 24, 24));
+  const rockMap = reg(configureTexture(new THREE.CanvasTexture(rkC), aniso, true, 16, 16));
+  const rockBump = reg(configureTexture(new THREE.CanvasTexture(rkB), aniso, false, 16, 16));
+  const rockNormal = heightToNormal(rkB, 2.8, 16, 16);
 
-  // 12b. Organic Ground Micro-Detail Texture (neutral brightness so vertexColors stay accurate!)
+  // 12b. Organic Soil, Grass, Moss & Small Pebble Ground Detail + Real Normal Map
   const [gdC, gdCtx] = makeCanvas(512, 512);
   const [gdB, gdbCtx] = makeCanvas(512, 512);
-  gdCtx.fillStyle = '#c8c8c4';
+  gdCtx.fillStyle = '#c4c2ba';
   gdCtx.fillRect(0, 0, 512, 512);
   gdbCtx.fillStyle = '#808080';
   gdbCtx.fillRect(0, 0, 512, 512);
-  for (let i = 0; i < 4200; i++) {
+  for (let i = 0; i < 4800; i++) {
     const x = hash2D(i * 1.17, 2.9) * 512;
     const y = hash2D(i * 0.73, 5.1) * 512;
     const rx = 3 + hash2D(i, 3.7) * 18;
     const ry = 3 + hash2D(i, 4.9) * 14;
-    const v = 165 + Math.floor((hash2D(i, 8.2) - 0.5) * 70);
-    gdCtx.fillStyle = `rgba(${v},${v + 3},${v - 4},0.22)`;
+    const v = 160 + Math.floor((hash2D(i, 8.2) - 0.5) * 76);
+    const warmSoil = hash2D(i, 3.3) > 0.65;
+    gdCtx.fillStyle = warmSoil
+      ? `rgba(${v + 12},${v - 4},${v - 20},0.25)`
+      : `rgba(${v - 4},${v + 8},${v - 10},0.24)`;
     gdCtx.beginPath();
     gdCtx.ellipse(x, y, rx, ry, hash2D(i, 6.1) * Math.PI, 0, Math.PI * 2);
     gdCtx.fill();
-    const bv = 100 + Math.floor(hash2D(i, 11.3) * 65);
-    gdbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.28)`;
+    const bv = 92 + Math.floor(hash2D(i, 11.3) * 82);
+    gdbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.32)`;
     gdbCtx.beginPath();
-    gdbCtx.ellipse(x, y, rx * 0.7, ry * 0.7, 0, 0, Math.PI * 2);
+    gdbCtx.ellipse(x, y, rx * 0.68, ry * 0.68, 0, 0, Math.PI * 2);
     gdbCtx.fill();
   }
-  for (let i = 0; i < 18000; i++) {
+  for (let i = 0; i < 24000; i++) {
     const x = hash2D(i * 1.41, 0.3) * 512;
     const y = hash2D(i * 0.59, 6.7) * 512;
-    const v = 150 + Math.floor(hash2D(i, 9.4) * 95);
-    gdCtx.fillStyle = `rgba(${v},${v + 2},${v - 2},0.30)`;
+    const v = 135 + Math.floor(hash2D(i, 9.4) * 105);
+    gdCtx.fillStyle = `rgba(${v},${v + 2},${v - 4},0.32)`;
     gdCtx.fillRect(x, y, 2, 2);
-    gdbCtx.fillStyle = `rgba(${v},${v},${v},0.30)`;
+    gdbCtx.fillStyle = `rgba(${v},${v},${v},0.36)`;
     gdbCtx.fillRect(x, y, 2, 2);
   }
-  const groundDetailMap = reg(configureTexture(new THREE.CanvasTexture(gdC), aniso, true, 42, 42));
-  const groundDetailBump = reg(configureTexture(new THREE.CanvasTexture(gdB), aniso, false, 42, 42));
+  const groundDetailMap = reg(configureTexture(new THREE.CanvasTexture(gdC), aniso, true, 52, 52));
+  const groundDetailBump = reg(configureTexture(new THREE.CanvasTexture(gdB), aniso, false, 52, 52));
+  const groundDetailNormal = heightToNormal(gdB, 2.2, 52, 52);
 
-  // 13. Detailed Japanese Cedar (Sugi) Bark + Bump
-  const [bkC, bkCtx] = makeCanvas(256, 512);
-  const [bkB, bkbCtx] = makeCanvas(256, 512);
-  bkCtx.fillStyle = '#3a291f';
-  bkCtx.fillRect(0, 0, 256, 512);
-  bkbCtx.fillStyle = '#7c7c7c';
-  bkbCtx.fillRect(0, 0, 256, 512);
-  for (let i = 0; i < 420; i++) {
-    const x = hash2D(i, 1.3) * 256;
-    const y = hash2D(i, 7.2) * 512;
-    const w = 1.5 + hash2D(i, 4.1) * 5.5;
-    const h = 48 + hash2D(i, 5.5) * 190;
-    const shade = 34 + Math.floor(hash2D(i, 2.9) * 44);
-    bkCtx.fillStyle = `rgb(${shade + 16},${shade + 4},${shade - 6})`;
-    bkCtx.fillRect(x, y, w, h);
-    const bv = 55 + Math.floor(hash2D(i, 2.9) * 145);
-    bkbCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
-    bkbCtx.fillRect(x, y, w, h);
-    // Deep bark furrow shadow
-    bkCtx.fillStyle = 'rgba(12,8,6,0.55)';
-    bkCtx.fillRect(x + w, y, 1.2, h);
+  // 13. Scaly Plated Japanese Pine & Cedar Bark + Real Normal Map (matches photo 3!)
+  const [bkC, bkCtx] = makeCanvas(512, 512);
+  const [bkB, bkbCtx] = makeCanvas(512, 512);
+  bkCtx.fillStyle = '#1f1612';
+  bkCtx.fillRect(0, 0, 512, 512);
+  bkbCtx.fillStyle = '#202020';
+  bkbCtx.fillRect(0, 0, 512, 512);
+  // Overlapping rounded plated bark scales with deep dark shadow furrows!
+  for (let row = 0; row < 28; row++) {
+    const pyBase = (row / 28) * 512;
+    const cols = 10;
+    for (let col = 0; col < cols; col++) {
+      const px = ((col + (row % 2) * 0.5) / cols) * 512 + (hash2D(col, row) - 0.5) * 16;
+      const py = pyBase + (hash2D(row, col) - 0.5) * 8;
+      const rw = 20 + hash2D(row * 13 + col, 1.4) * 14;
+      const rh = 11 + hash2D(row * 13 + col, 2.7) * 9;
+      const shade = 74 + Math.floor(hash2D(col * 7 + row, 4.1) * 58);
+      // Warm reddish-grey pine bark plate
+      const gr = bkCtx.createRadialGradient(px - rw * 0.2, py - rh * 0.2, 2, px, py, rw);
+      gr.addColorStop(0, `rgb(${shade + 28},${shade + 14},${shade + 2})`);
+      gr.addColorStop(0.75, `rgb(${shade + 6},${shade - 2},${shade - 10})`);
+      gr.addColorStop(1, '#261a14');
+      bkCtx.fillStyle = gr;
+      bkCtx.beginPath();
+      bkCtx.ellipse(px, py, rw, rh, (hash2D(col, row * 3) - 0.5) * 0.28, 0, Math.PI * 2);
+      bkCtx.fill();
+
+      const bg = bkbCtx.createRadialGradient(px, py, 2, px, py, rw);
+      bg.addColorStop(0, '#f0f0f0');
+      bg.addColorStop(0.7, '#b2b2b2');
+      bg.addColorStop(1, '#1e1e1e');
+      bkbCtx.fillStyle = bg;
+      bkbCtx.beginPath();
+      bkbCtx.ellipse(px, py, rw, rh, (hash2D(col, row * 3) - 0.5) * 0.28, 0, Math.PI * 2);
+      bkbCtx.fill();
+    }
   }
   const barkMap = reg(configureTexture(new THREE.CanvasTexture(bkC), aniso, true, 1, 3));
   const barkBump = reg(configureTexture(new THREE.CanvasTexture(bkB), aniso, false, 1, 3));
+  const barkNormal = heightToNormal(bkB, 3.6, 1, 3);
 
   // 13b. Realistic Japanese Cedar (Sugi) Feathered Needle Bough Card (alpha-cutout)
   const [cedC, cedCtx] = makeCanvas(256, 256);
@@ -821,6 +1063,62 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
   }
   const waterRippleMap = reg(configureTexture(new THREE.CanvasTexture(wrC), aniso, true, 6, 10));
 
+  // 13g. Detailed Radiating Pine Needle Fan Tuft (matches attached pine branch photo 3!)
+  const [pnfC, pnfCtx] = makeCanvas(256, 256);
+  pnfCtx.clearRect(0, 0, 256, 256);
+  for (let cluster = 0; cluster < 4; cluster++) {
+    const cx = cluster === 0 ? 128 : 68 + cluster * 40;
+    const cy = cluster === 0 ? 118 : 138 + (cluster % 2) * 18;
+    // Small woody cone/bud center
+    pnfCtx.fillStyle = '#4a3222';
+    pnfCtx.beginPath();
+    pnfCtx.arc(cx, cy, 8, 0, Math.PI * 2);
+    pnfCtx.fill();
+    for (let i = 0; i < 64; i++) {
+      const a = (i / 64) * Math.PI * 2 + (hash2D(i, cluster + 2) - 0.5) * 0.14;
+      const len = 46 + hash2D(i * 3 + cluster, 4.1) * 44;
+      const sun = 0.62 + (i % 7) * 0.08;
+      pnfCtx.strokeStyle = `rgb(${Math.round(58 * sun)},${Math.round(92 * sun)},${Math.round(38 * sun)})`;
+      pnfCtx.lineWidth = 2.0;
+      pnfCtx.beginPath();
+      pnfCtx.moveTo(cx, cy);
+      pnfCtx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
+      pnfCtx.stroke();
+    }
+  }
+  const pineNeedleFanMap = reg(
+    configureTexture(new THREE.CanvasTexture(pnfC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 13h. Lush Pinnate Forest Fern Frond (matches attached rocky fern photo 5!)
+  const [fnC, fnCtx] = makeCanvas(256, 256);
+  fnCtx.clearRect(0, 0, 256, 256);
+  fnCtx.strokeStyle = '#334d1d';
+  fnCtx.lineWidth = 5;
+  fnCtx.beginPath();
+  fnCtx.moveTo(128, 252);
+  fnCtx.quadraticCurveTo(124, 130, 128, 12);
+  fnCtx.stroke();
+  for (let i = 0; i < 18; i++) {
+    const t = i / 17;
+    const py = 236 - t * 212;
+    const reach = Math.sin(Math.pow(t, 0.72) * Math.PI) * 96 + 10;
+    for (const side of [-1, 1]) {
+      const shade = 0.58 + t * 0.42;
+      fnCtx.fillStyle = `rgb(${Math.round(62 * shade)},${Math.round(108 * shade)},${Math.round(34 * shade)})`;
+      fnCtx.save();
+      fnCtx.translate(128, py);
+      fnCtx.rotate(side * (-0.28 + t * 0.14));
+      fnCtx.beginPath();
+      fnCtx.ellipse(side * reach * 0.5, 0, reach * 0.54, 6.2 * (1 - t * 0.45), 0, 0, Math.PI * 2);
+      fnCtx.fill();
+      fnCtx.restore();
+    }
+  }
+  const fernFrondMap = reg(
+    configureTexture(new THREE.CanvasTexture(fnC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
   // 14. Soft Smoke / Spray Sprite
   const [smC, smCtx] = makeCanvas(128, 128);
   const smG = smCtx.createRadialGradient(64, 64, 4, 64, 64, 62);
@@ -900,21 +1198,34 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     gaugeScreen,
     hoodStripeMap,
     trunkStripeMap,
+    tireTreadMap,
+    tireTreadNormal,
+    honeycombMap,
+    honeycombNormal,
     asphaltMap,
     asphaltRoughness,
     asphaltBump,
+    asphaltNormal,
     curbMap,
     gantryBanner,
+    signCurveChevron,
+    signSpeed60,
+    signRouteBadge,
     rockMap,
     rockBump,
+    rockNormal,
     groundDetailMap,
     groundDetailBump,
+    groundDetailNormal,
     barkMap,
     barkBump,
+    barkNormal,
     cedarBoughMap,
     pineBoughMap,
+    pineNeedleFanMap,
     sakuraBlossomMap,
     grassTuftMap,
+    fernFrondMap,
     waterRippleMap,
     smokeSprite,
     sakuraPetal,

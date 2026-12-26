@@ -18,7 +18,7 @@ export class DynamicEnvironment {
   public fog: THREE.FogExp2;
 
   public state: EnvironmentState = {
-    timeOfDay: 0.72, // Opens on breathtaking Fuji golden sunset hour!
+    timeOfDay: 0.56, // Crisp clear Japanese mountain daylight showcasing true colors!
     nightFactor: 0.0,
     wetness: 0.0,
     activeWeather: 'clear',
