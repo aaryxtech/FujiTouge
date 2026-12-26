@@ -31,19 +31,19 @@ export class DynamicEnvironment {
   private nextLightningTimer = 4;
 
   private _sunDir = new THREE.Vector3();
-  private _zenithDay = new THREE.Color(0x2a69c4);
-  private _horizonDay = new THREE.Color(0xbdd7ee);
-  private _zenithSunset = new THREE.Color(0x1f2854);
-  private _horizonSunset = new THREE.Color(0xf28749);
-  private _zenithDawn = new THREE.Color(0x2b3e72);
-  private _horizonDawn = new THREE.Color(0xf0a695);
+  private _zenithDay = new THREE.Color(0x1f5ed1);
+  private _horizonDay = new THREE.Color(0xdae7f5);
+  private _zenithSunset = new THREE.Color(0x1d3b82);
+  private _horizonSunset = new THREE.Color(0xf4cda2);
+  private _zenithDawn = new THREE.Color(0x2862d4);
+  private _horizonDawn = new THREE.Color(0xf7ead6);
   private _zenithNight = new THREE.Color(0x050914);
-  private _horizonNight = new THREE.Color(0x111a2e);
+  private _horizonNight = new THREE.Color(0x121d36);
 
   private _curZenith = new THREE.Color();
   private _curHorizon = new THREE.Color();
   private _stormTint = new THREE.Color(0x2c3442);
-  private _snowTint = new THREE.Color(0x9fb0c4);
+  private _snowTint = new THREE.Color(0xa6b6c9);
   private _fogColor = new THREE.Color();
   private _sunColor = new THREE.Color();
 
@@ -107,14 +107,23 @@ export class DynamicEnvironment {
         void main() {
           vec3 dir = normalize(vWorldDir);
           float h = clamp(dir.y, 0.0, 1.0);
-          float grad = pow(h, 0.52);
+          float grad = pow(h, 0.44);
           vec3 col = mix(uHorizonColor, uZenithColor, grad);
 
-          // Mie scattering glow around sun
+          // Crisp sunlit horizon glow band (matches alpine Fuji morning/sunset photos)
           float sunDot = max(dot(dir, normalize(uSunDir)), 0.0);
-          float mie = pow(sunDot, 10.0) * 0.42 * (1.0 - uNightFactor * 0.85);
-          float sunDisc = smoothstep(0.9982, 0.9994, sunDot) * (1.0 - uNightFactor * 0.9);
-          col += vec3(1.0, 0.78, 0.52) * (mie + sunDisc * 2.2);
+          float horizonBand = exp(-h * 8.5) * (0.35 + 0.55 * pow(sunDot, 2.0)) * (1.0 - uNightFactor * 0.85);
+          col += vec3(1.0, 0.89, 0.72) * horizonBand * 0.36;
+
+          // Subtle Rayleigh + Mie solar aureole
+          float mie = pow(sunDot, 12.0) * 0.36 * (1.0 - uNightFactor * 0.88);
+          float sunDisc = smoothstep(0.9986, 0.9995, sunDot) * (1.0 - uNightFactor * 0.92);
+          col += vec3(1.0, 0.86, 0.66) * (mie + sunDisc * 1.9);
+
+          // Soft lavender/periwinkle mist skirt right near 0° horizon
+          float skirt = smoothstep(0.09, -0.02, dir.y);
+          vec3 mistCol = mix(vec3(0.76, 0.81, 0.92), vec3(0.05, 0.08, 0.16), uNightFactor);
+          col = mix(col, mistCol, skirt * 0.48);
 
           // Moon opposite sun at night
           vec3 moonDir = -normalize(uSunDir);
@@ -125,7 +134,7 @@ export class DynamicEnvironment {
 
           // Crisp twinkling stars at night
           if (uNightFactor > 0.05 && dir.y > 0.05) {
-            vec2 starUv = dir.xz / (dir.y + 0.22) * 48.0;
+            vec2 starUv = dir.xz / (dir.y + 0.22) * 52.0;
             vec2 cell = floor(starUv);
             float rnd = hash(cell);
             if (rnd > 0.972) {
@@ -133,21 +142,30 @@ export class DynamicEnvironment {
               float d = length(f);
               float twinkle = 0.65 + 0.35 * sin(uTime * 2.2 + rnd * 120.0);
               float star = smoothstep(0.18, 0.02, d) * twinkle * smoothstep(0.05, 0.35, dir.y);
-              col += vec3(0.86, 0.92, 1.0) * star * uNightFactor * 1.4;
+              col += vec3(0.86, 0.92, 1.0) * star * uNightFactor * 1.35;
             }
           }
 
-          // Layered high-altitude clouds ONLY (completely clear of Mount Fuji peak & treetops!)
-          if (dir.y > 0.28) {
-            vec2 cloudUv = dir.xz / (dir.y + 0.14) * 1.05 + vec2(uTime * 0.008, uTime * 0.003);
+          // Subtle high-altitude cirrus streaks framing Fuji summit cleanly
+          if (dir.y > 0.11) {
+            vec2 cirrusUv = dir.xz / (dir.y + 0.22) * vec2(0.45, 2.15) + vec2(uTime * 0.004, 0.0);
+            float cir = fbm(cirrusUv * 1.9);
+            float cirAlpha = smoothstep(0.62, 0.88, cir) * smoothstep(0.11, 0.28, dir.y) * smoothstep(0.82, 0.22, dir.y);
+            vec3 cirCol = mix(vec3(0.98, 0.97, 0.95), vec3(0.14, 0.18, 0.28), uNightFactor);
+            col = mix(col, cirCol, cirAlpha * (1.0 - uCloudCover * 0.6) * 0.34);
+          }
+
+          // Layered upper cumulus clouds (stay high above Mount Fuji cone & ridges!)
+          if (dir.y > 0.22) {
+            vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.08 + vec2(uTime * 0.006, uTime * 0.0025);
             float c = fbm(cloudUv * 1.55);
-            float cover = mix(0.64, 0.28, uCloudCover);
-            float cloudAlpha = smoothstep(cover, cover + 0.28, c) * smoothstep(0.28, 0.50, dir.y);
-            vec3 cloudColDay = mix(vec3(0.90, 0.92, 0.96), vec3(1.0, 0.74, 0.54), pow(sunDot, 3.0) * 0.72);
+            float cover = mix(0.62, 0.28, uCloudCover);
+            float cloudAlpha = smoothstep(cover, cover + 0.26, c) * smoothstep(0.22, 0.44, dir.y);
+            vec3 cloudColDay = mix(vec3(0.92, 0.94, 0.98), vec3(1.0, 0.84, 0.68), pow(sunDot, 2.6) * 0.65);
             vec3 cloudColNight = vec3(0.09, 0.13, 0.22);
             vec3 cloudCol = mix(cloudColDay, cloudColNight, uNightFactor);
-            cloudCol = mix(cloudCol, vec3(0.20, 0.24, 0.30), max(0.0, uCloudCover - 0.55) * 1.35);
-            col = mix(col, cloudCol, cloudAlpha * 0.78);
+            cloudCol = mix(cloudCol, vec3(0.24, 0.28, 0.36), max(0.0, uCloudCover - 0.55) * 1.3);
+            col = mix(col, cloudCol, cloudAlpha * 0.72);
           }
 
           // Storm lightning sky flash
@@ -158,36 +176,36 @@ export class DynamicEnvironment {
       `,
     });
 
-    const skyGeo = new THREE.SphereGeometry(1850, 32, 20);
+    const skyGeo = new THREE.SphereGeometry(3600, 40, 24);
     this.skyMesh = new THREE.Mesh(skyGeo, this.skyMat);
     scene.add(this.skyMesh);
 
-    // 2. Warm/Cool 3-Point Outdoor Lighting Rig (Key Shadow Caster + Hemisphere + Rim)
-    this.sunLight = new THREE.DirectionalLight(0xffdfb0, 2.4);
+    // 2. Natural Outdoor AAA Lighting Rig (Key Shadow Caster + Sky/Ground Bounce + Atmospheric Rim)
+    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.5);
     this.sunLight.castShadow = !isSoftwareGl;
     this.sunLight.shadow.mapSize.width = 2048;
     this.sunLight.shadow.mapSize.height = 2048;
-    this.sunLight.shadow.camera.near = 5;
-    this.sunLight.shadow.camera.far = 220;
-    const d = 42;
+    this.sunLight.shadow.camera.near = 6;
+    this.sunLight.shadow.camera.far = 260;
+    const d = 56;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0005;
-    this.sunLight.shadow.normalBias = 0.03;
+    this.sunLight.shadow.bias = -0.00045;
+    this.sunLight.shadow.normalBias = 0.035;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0x90b8f0, 0x3b352c, 0.85);
+    this.hemiLight = new THREE.HemisphereLight(0xa3c4f5, 0x3f3c32, 0.92);
     scene.add(this.hemiLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x7aa6e8, 0.55);
-    this.rimLight.position.set(80, 60, 120);
+    this.rimLight = new THREE.DirectionalLight(0x88b0ec, 0.58);
+    this.rimLight.position.set(110, 75, 150);
     scene.add(this.rimLight);
 
-    // 3. Crisp Horizon-matched Exponential Fog (very light so trees & Mount Fuji stay crystal clear)
-    this.fog = new THREE.FogExp2(0xe2a888, 0.00020);
+    // 3. Subtle Aerial Perspective Exponential Fog (light enough to keep massive Fuji crystal crisp!)
+    this.fog = new THREE.FogExp2(0xd8e0ef, 0.00018);
     scene.fog = this.fog;
     scene.background = this.fog.color;
   }
@@ -275,12 +293,12 @@ export class DynamicEnvironment {
       }
     }
 
-    // Weather atmosphere tint (kept crisp around trees & Fuji!)
-    let cloudCover = 0.24;
-    let fogDensity = 0.00018;
+    // Weather atmosphere tint (kept crisp around trees & massive Fuji!)
+    let cloudCover = 0.22;
+    let fogDensity = 0.00014;
     if (w === 'mist') {
-      cloudCover = 0.44;
-      fogDensity = 0.00068;
+      cloudCover = 0.42;
+      fogDensity = 0.00058;
       this._curHorizon.lerp(this._snowTint, 0.22);
     } else if (w === 'rain') {
       cloudCover = 0.72;
@@ -337,7 +355,11 @@ export class DynamicEnvironment {
     this.rimLight.color.setHex(nightF > 0.5 ? 0x5278b8 : 0x8bb6f2);
     this.rimLight.intensity = THREE.MathUtils.lerp(0.65, 0.38, nightF);
 
+    // Soft atmospheric perspective fog tinted slightly cooler cobalt-blue in clear daylight (matches real Fuji depth!)
     this._fogColor.copy(this._curHorizon);
+    if (nightF < 0.35 && w === 'clear') {
+      this._fogColor.lerp(new THREE.Color(0x9ab0db), 0.30);
+    }
     this._fogColor.offsetHSL(0, 0, this.state.lightningFlash * 0.25);
     this.fog.color.copy(this._fogColor);
     this.fog.density = fogDensity;

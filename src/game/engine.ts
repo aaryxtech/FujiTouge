@@ -119,7 +119,7 @@ export class FujiGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.08;
+    this.renderer.toneMappingExposure = 1.04;
     this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
@@ -131,7 +131,7 @@ export class FujiGameEngine {
 
     // 2. Scene & Camera
     this.scene = new THREE.Scene();
-    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.15, 2600);
+    this.camera = new THREE.PerspectiveCamera(58, width / height, 0.15, 5400);
 
     // 3. Mandatory Studio Environment Reflection Baseline (RoomEnvironment)
     const pmrem = new THREE.PMREMGenerator(this.renderer);
@@ -166,7 +166,7 @@ export class FujiGameEngine {
         minFilter: THREE.LinearMipmapLinearFilter,
         type: THREE.HalfFloatType,
       });
-      this.cubeCamera = new THREE.CubeCamera(1.2, 2200, this.cubeRenderTarget);
+      this.cubeCamera = new THREE.CubeCamera(1.2, 4600, this.cubeRenderTarget);
       this.scene.add(this.cubeCamera);
     }
 
@@ -643,6 +643,7 @@ export class FujiGameEngine {
       );
       this.world.setRoadWetness(this.env.state.wetness);
       this.world.setNightFactor(this.env.state.nightFactor);
+      this.world.updateAtmosphere(this.elapsed, this.env.fog.color, this.env.state.nightFactor);
 
       // Handle brief hitstop on heavy rail impacts
       if (this.hitstopTimer > 0) {

@@ -58,7 +58,15 @@ export interface ProceduralTextureSet {
   // Terrain & Nature
   rockMap: THREE.CanvasTexture;
   rockBump: THREE.CanvasTexture;
+  groundDetailMap: THREE.CanvasTexture;
+  groundDetailBump: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
+  barkBump: THREE.CanvasTexture;
+  cedarBoughMap: THREE.CanvasTexture;
+  pineBoughMap: THREE.CanvasTexture;
+  sakuraBlossomMap: THREE.CanvasTexture;
+  grassTuftMap: THREE.CanvasTexture;
+  waterRippleMap: THREE.CanvasTexture;
 
   // Particles
   smokeSprite: THREE.CanvasTexture;
@@ -524,38 +532,294 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     configureTexture(new THREE.CanvasTexture(gbC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 12. Volcanic Rock Texture (for Terrain & Fuji)
-  const [rkC, rkCtx] = makeCanvas(256, 256);
-  const [rkB, rkbCtx] = makeCanvas(256, 256);
-  rkCtx.fillStyle = '#5c5f58';
-  rkCtx.fillRect(0, 0, 256, 256);
+  // 12. Layered Volcanic Rock & Organic Terrain Texture (crisp basalt strata + moss/soil grain)
+  const [rkC, rkCtx] = makeCanvas(512, 512);
+  const [rkB, rkbCtx] = makeCanvas(512, 512);
+  rkCtx.fillStyle = '#6f716d';
+  rkCtx.fillRect(0, 0, 512, 512);
   rkbCtx.fillStyle = '#808080';
-  rkbCtx.fillRect(0, 0, 256, 256);
-  for (let i = 0; i < 6000; i++) {
-    const x = hash2D(i * 0.61, 3.1) * 256;
-    const y = hash2D(i * 0.89, 1.7) * 256;
-    const w = 2 + hash2D(i, 6.2) * 8;
-    const h = 2 + hash2D(i, 7.8) * 6;
-    const d = Math.floor(hash2D(i, 2.2) * 55) - 27;
-    rkCtx.fillStyle = `rgb(${115 + d},${116 + d},${112 + d})`;
-    rkCtx.fillRect(x, y, w, h);
-    rkbCtx.fillStyle = `rgb(${128 + d * 2},${128 + d * 2},${128 + d * 2})`;
-    rkbCtx.fillRect(x, y, w, h);
+  rkbCtx.fillRect(0, 0, 512, 512);
+  // Soft layered rock strata bands
+  for (let y = 0; y < 512; y += 2) {
+    const wave = Math.sin(y * 0.045) * 8 + Math.cos(y * 0.13) * 4;
+    const tone = Math.round(112 + wave);
+    rkCtx.fillStyle = `rgb(${tone},${tone + 1},${tone - 2})`;
+    rkCtx.fillRect(0, y, 512, 2);
   }
-  const rockMap = reg(configureTexture(new THREE.CanvasTexture(rkC), aniso, true, 16, 16));
-  const rockBump = reg(configureTexture(new THREE.CanvasTexture(rkB), aniso, false, 16, 16));
+  for (let i = 0; i < 16000; i++) {
+    const x = hash2D(i * 0.61, 3.1) * 512;
+    const y = hash2D(i * 0.89, 1.7) * 512;
+    const rad = 1.5 + hash2D(i, 6.2) * 5.5;
+    const d = Math.floor(hash2D(i, 2.2) * 54) - 27;
+    rkCtx.fillStyle = `rgba(${124 + d},${125 + d},${120 + d},0.48)`;
+    rkCtx.beginPath();
+    rkCtx.ellipse(x, y, rad * 1.4, rad * 0.72, hash2D(i, 4.1) * Math.PI, 0, Math.PI * 2);
+    rkCtx.fill();
+    rkbCtx.fillStyle = `rgba(${128 + d * 2},${128 + d * 2},${128 + d * 2},0.45)`;
+    rkbCtx.beginPath();
+    rkbCtx.ellipse(x, y, rad * 1.4, rad * 0.72, hash2D(i, 4.1) * Math.PI, 0, Math.PI * 2);
+    rkbCtx.fill();
+  }
+  // Fine fracture cracks
+  for (let i = 0; i < 65; i++) {
+    const sx = hash2D(i, 8.3) * 512;
+    const sy = hash2D(i, 9.7) * 512;
+    rkCtx.strokeStyle = 'rgba(30,32,34,0.28)';
+    rkbCtx.strokeStyle = 'rgba(20,20,20,0.45)';
+    rkCtx.lineWidth = 1.4;
+    rkbCtx.lineWidth = 2.0;
+    rkCtx.beginPath();
+    rkbCtx.beginPath();
+    rkCtx.moveTo(sx, sy);
+    rkbCtx.moveTo(sx, sy);
+    let cx = sx;
+    let cy = sy;
+    for (let s = 0; s < 5; s++) {
+      cx += (hash2D(i * 7 + s, 1.1) - 0.5) * 44;
+      cy += (hash2D(i * 7 + s, 2.3) - 0.5) * 32;
+      rkCtx.lineTo(cx, cy);
+      rkbCtx.lineTo(cx, cy);
+    }
+    rkCtx.stroke();
+    rkbCtx.stroke();
+  }
+  const rockMap = reg(configureTexture(new THREE.CanvasTexture(rkC), aniso, true, 24, 24));
+  const rockBump = reg(configureTexture(new THREE.CanvasTexture(rkB), aniso, false, 24, 24));
 
-  // 13. Tree Bark
-  const [bkC, bkCtx] = makeCanvas(128, 256);
-  bkCtx.fillStyle = '#3a2a1e';
-  bkCtx.fillRect(0, 0, 128, 256);
-  for (let i = 0; i < 180; i++) {
-    const x = hash2D(i, 1.3) * 128;
-    const shade = 38 + Math.floor(hash2D(i, 2.9) * 38);
-    bkCtx.fillStyle = `rgb(${shade + 12},${shade},${shade - 10})`;
-    bkCtx.fillRect(x, 0, 2 + hash2D(i, 4.1) * 4, 256);
+  // 12b. Organic Ground Micro-Detail Texture (neutral brightness so vertexColors stay accurate!)
+  const [gdC, gdCtx] = makeCanvas(512, 512);
+  const [gdB, gdbCtx] = makeCanvas(512, 512);
+  gdCtx.fillStyle = '#c8c8c4';
+  gdCtx.fillRect(0, 0, 512, 512);
+  gdbCtx.fillStyle = '#808080';
+  gdbCtx.fillRect(0, 0, 512, 512);
+  for (let i = 0; i < 4200; i++) {
+    const x = hash2D(i * 1.17, 2.9) * 512;
+    const y = hash2D(i * 0.73, 5.1) * 512;
+    const rx = 3 + hash2D(i, 3.7) * 18;
+    const ry = 3 + hash2D(i, 4.9) * 14;
+    const v = 165 + Math.floor((hash2D(i, 8.2) - 0.5) * 70);
+    gdCtx.fillStyle = `rgba(${v},${v + 3},${v - 4},0.22)`;
+    gdCtx.beginPath();
+    gdCtx.ellipse(x, y, rx, ry, hash2D(i, 6.1) * Math.PI, 0, Math.PI * 2);
+    gdCtx.fill();
+    const bv = 100 + Math.floor(hash2D(i, 11.3) * 65);
+    gdbCtx.fillStyle = `rgba(${bv},${bv},${bv},0.28)`;
+    gdbCtx.beginPath();
+    gdbCtx.ellipse(x, y, rx * 0.7, ry * 0.7, 0, 0, Math.PI * 2);
+    gdbCtx.fill();
   }
-  const barkMap = reg(configureTexture(new THREE.CanvasTexture(bkC), aniso, true, 1, 2));
+  for (let i = 0; i < 18000; i++) {
+    const x = hash2D(i * 1.41, 0.3) * 512;
+    const y = hash2D(i * 0.59, 6.7) * 512;
+    const v = 150 + Math.floor(hash2D(i, 9.4) * 95);
+    gdCtx.fillStyle = `rgba(${v},${v + 2},${v - 2},0.30)`;
+    gdCtx.fillRect(x, y, 2, 2);
+    gdbCtx.fillStyle = `rgba(${v},${v},${v},0.30)`;
+    gdbCtx.fillRect(x, y, 2, 2);
+  }
+  const groundDetailMap = reg(configureTexture(new THREE.CanvasTexture(gdC), aniso, true, 42, 42));
+  const groundDetailBump = reg(configureTexture(new THREE.CanvasTexture(gdB), aniso, false, 42, 42));
+
+  // 13. Detailed Japanese Cedar (Sugi) Bark + Bump
+  const [bkC, bkCtx] = makeCanvas(256, 512);
+  const [bkB, bkbCtx] = makeCanvas(256, 512);
+  bkCtx.fillStyle = '#3a291f';
+  bkCtx.fillRect(0, 0, 256, 512);
+  bkbCtx.fillStyle = '#7c7c7c';
+  bkbCtx.fillRect(0, 0, 256, 512);
+  for (let i = 0; i < 420; i++) {
+    const x = hash2D(i, 1.3) * 256;
+    const y = hash2D(i, 7.2) * 512;
+    const w = 1.5 + hash2D(i, 4.1) * 5.5;
+    const h = 48 + hash2D(i, 5.5) * 190;
+    const shade = 34 + Math.floor(hash2D(i, 2.9) * 44);
+    bkCtx.fillStyle = `rgb(${shade + 16},${shade + 4},${shade - 6})`;
+    bkCtx.fillRect(x, y, w, h);
+    const bv = 55 + Math.floor(hash2D(i, 2.9) * 145);
+    bkbCtx.fillStyle = `rgb(${bv},${bv},${bv})`;
+    bkbCtx.fillRect(x, y, w, h);
+    // Deep bark furrow shadow
+    bkCtx.fillStyle = 'rgba(12,8,6,0.55)';
+    bkCtx.fillRect(x + w, y, 1.2, h);
+  }
+  const barkMap = reg(configureTexture(new THREE.CanvasTexture(bkC), aniso, true, 1, 3));
+  const barkBump = reg(configureTexture(new THREE.CanvasTexture(bkB), aniso, false, 1, 3));
+
+  // 13b. Realistic Japanese Cedar (Sugi) Feathered Needle Bough Card (alpha-cutout)
+  const [cedC, cedCtx] = makeCanvas(256, 256);
+  cedCtx.clearRect(0, 0, 256, 256);
+  // Central woody stem & drooping secondary branchlets
+  cedCtx.strokeStyle = '#332419';
+  cedCtx.lineWidth = 6;
+  cedCtx.lineCap = 'round';
+  cedCtx.beginPath();
+  cedCtx.moveTo(128, 250);
+  cedCtx.lineTo(128, 24);
+  cedCtx.stroke();
+  for (let b = 0; b < 14; b++) {
+    const t = b / 13;
+    const by = 228 - t * 184;
+    const reach = (1 - Math.pow(t, 1.15)) * 96 + 22;
+    for (const side of [-1, 1]) {
+      const ex = 128 + side * reach * (0.8 + hash2D(b, side + 4) * 0.25);
+      const ey = by - 12 - (1 - t) * 16 + hash2D(b, side + 8) * 14;
+      cedCtx.strokeStyle = '#2d2016';
+      cedCtx.lineWidth = 3.2 - t * 1.5;
+      cedCtx.beginPath();
+      cedCtx.moveTo(128, by);
+      cedCtx.quadraticCurveTo(128 + side * reach * 0.45, by - 4, ex, ey);
+      cedCtx.stroke();
+      // Dense irregular overlapping needle fronds along each branchlet
+      const fronds = 14 + Math.floor((1 - t) * 10);
+      for (let f = 0; f < fronds; f++) {
+        const ft = f / (fronds - 1);
+        const fx = 128 + side * reach * ft * (0.9 + hash2D(b * 17 + f, 1.2) * 0.14);
+        const fy = by - ft * (by - ey) + (hash2D(b * 17 + f, 2.5) - 0.5) * 14;
+        const nLen = (16 + hash2D(b * 19 + f, 3.8) * 16) * (0.65 + (1 - t) * 0.4);
+        const nWid = 5.5 + hash2D(b * 19 + f, 4.1) * 5.0;
+        const ang = (side > 0 ? -0.35 : Math.PI + 0.35) + (hash2D(b * 23 + f, 5.2) - 0.5) * 1.25;
+        // Ambient occlusion: deeper inside & lower darker; outer sunlit tips lighter olive-emerald
+        const sun = 0.52 + ft * 0.38 + t * 0.22;
+        const r = Math.min(255, Math.round(38 * sun + hash2D(f, b) * 10));
+        const g = Math.min(255, Math.round(78 * sun + hash2D(b, f) * 16));
+        const bl = Math.min(255, Math.round(40 * sun + 6));
+        cedCtx.save();
+        cedCtx.translate(fx, fy);
+        cedCtx.rotate(ang);
+        cedCtx.fillStyle = `rgb(${r},${g},${bl})`;
+        cedCtx.beginPath();
+        cedCtx.ellipse(nLen * 0.4, 0, nLen * 0.55, nWid, 0, 0, Math.PI * 2);
+        cedCtx.fill();
+        cedCtx.restore();
+      }
+    }
+  }
+  // Top spire needle tuft
+  for (let i = 0; i < 20; i++) {
+    const a = -Math.PI * 0.5 + (hash2D(i, 9.1) - 0.5) * 1.4;
+    const len = 14 + hash2D(i, 4.4) * 14;
+    cedCtx.fillStyle = `rgb(${44 + (i % 10)},${88 + (i % 18)},${46})`;
+    cedCtx.beginPath();
+    cedCtx.ellipse(128 + Math.cos(a) * len * 0.55, 28 + Math.sin(a) * len * 0.55, 9, 4.2, a, 0, Math.PI * 2);
+    cedCtx.fill();
+  }
+  const cedarBoughMap = reg(
+    configureTexture(new THREE.CanvasTexture(cedC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 13c. Japanese Red/Black Pine (Matsu) Horizontal Crown Spray Card (alpha-cutout)
+  const [pbC, pbCtx] = makeCanvas(256, 256);
+  pbCtx.clearRect(0, 0, 256, 256);
+  for (let c = 0; c < 11; c++) {
+    const ang = (c / 11) * Math.PI * 2 + (hash2D(c, 1.8) - 0.5) * 0.35;
+    const dist = 26 + hash2D(c, 2.7) * 58;
+    const cx = 128 + Math.cos(ang) * dist;
+    const cy = 128 + Math.sin(ang) * dist;
+    // Branch twig
+    pbCtx.strokeStyle = '#36271d';
+    pbCtx.lineWidth = 4;
+    pbCtx.beginPath();
+    pbCtx.moveTo(128, 128);
+    pbCtx.lineTo(cx, cy);
+    pbCtx.stroke();
+    // Radiating needle fans
+    for (let n = 0; n < 26; n++) {
+      const na = hash2D(c * 31 + n, 3.3) * Math.PI * 2;
+      const nr = 6 + hash2D(c * 31 + n, 4.7) * 32;
+      const shade = 0.55 + (nr / 38) * 0.35 + (hash2D(n, c) - 0.5) * 0.2;
+      pbCtx.fillStyle = `rgb(${Math.round(42 * shade)},${Math.round(82 * shade)},${Math.round(46 * shade)})`;
+      pbCtx.save();
+      pbCtx.translate(cx + Math.cos(na) * nr * 0.5, cy + Math.sin(na) * nr * 0.5);
+      pbCtx.rotate(na);
+      pbCtx.beginPath();
+      pbCtx.ellipse(0, 0, 12 + hash2D(n, 7.1) * 8, 3.4, 0, 0, Math.PI * 2);
+      pbCtx.fill();
+      pbCtx.restore();
+    }
+  }
+  const pineBoughMap = reg(
+    configureTexture(new THREE.CanvasTexture(pbC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 13d. Rich Natural Sakura Blossom Spray Card (muted organic petals + dark twigs)
+  const [sk2C, sk2Ctx] = makeCanvas(256, 256);
+  sk2Ctx.clearRect(0, 0, 256, 256);
+  sk2Ctx.strokeStyle = '#332018';
+  sk2Ctx.lineWidth = 4.5;
+  sk2Ctx.lineCap = 'round';
+  sk2Ctx.beginPath();
+  sk2Ctx.moveTo(128, 240);
+  sk2Ctx.quadraticCurveTo(122, 165, 132, 92);
+  sk2Ctx.moveTo(126, 178);
+  sk2Ctx.quadraticCurveTo(84, 146, 48, 108);
+  sk2Ctx.moveTo(129, 156);
+  sk2Ctx.quadraticCurveTo(176, 128, 212, 96);
+  sk2Ctx.moveTo(130, 118);
+  sk2Ctx.lineTo(94, 62);
+  sk2Ctx.moveTo(132, 112);
+  sk2Ctx.lineTo(172, 58);
+  sk2Ctx.stroke();
+  for (let i = 0; i < 95; i++) {
+    const a = hash2D(i, 1.1) * Math.PI * 2;
+    const r = 10 + Math.pow(hash2D(i, 2.2), 0.72) * 102;
+    const px = 128 + Math.cos(a) * r;
+    const py = 114 + Math.sin(a) * r * 0.72;
+    const rad = 5.5 + hash2D(i, 3.3) * 8.5;
+    const palette = ['#d89aaa', '#e5b8c5', '#ebd0d8', '#c97e92'];
+    sk2Ctx.fillStyle = palette[i % palette.length];
+    for (let p = 0; p < 5; p++) {
+      const pa = (p / 5) * Math.PI * 2 + hash2D(i, p) * 0.4;
+      sk2Ctx.beginPath();
+      sk2Ctx.arc(px + Math.cos(pa) * rad * 0.55, py + Math.sin(pa) * rad * 0.55, rad * 0.52, 0, Math.PI * 2);
+      sk2Ctx.fill();
+    }
+    sk2Ctx.fillStyle = '#8e3a54';
+    sk2Ctx.beginPath();
+    sk2Ctx.arc(px, py, rad * 0.2, 0, Math.PI * 2);
+    sk2Ctx.fill();
+  }
+  const sakuraBlossomMap = reg(
+    configureTexture(new THREE.CanvasTexture(sk2C), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 13e. Roadside Japanese Wild Grass / Susuki Plumes & Fern Tuft Card (alpha-cutout)
+  const [grC, grCtx] = makeCanvas(128, 128);
+  grCtx.clearRect(0, 0, 128, 128);
+  for (let i = 0; i < 28; i++) {
+    const bx = 22 + hash2D(i, 1.4) * 84;
+    const lean = (bx - 64) * 0.72 + (hash2D(i, 2.8) - 0.5) * 32;
+    const h = 44 + hash2D(i, 3.9) * 72;
+    const g = grCtx.createLinearGradient(bx, 128, bx + lean, 128 - h);
+    const isDry = i % 5 === 0;
+    g.addColorStop(0, '#2a331c');
+    g.addColorStop(0.55, isDry ? '#6f6b48' : '#43582a');
+    g.addColorStop(1, isDry ? '#a39972' : '#657a3c');
+    grCtx.strokeStyle = g;
+    grCtx.lineWidth = 3.2 + hash2D(i, 4.1) * 2.2;
+    grCtx.lineCap = 'round';
+    grCtx.beginPath();
+    grCtx.moveTo(bx, 128);
+    grCtx.quadraticCurveTo(bx + lean * 0.35, 128 - h * 0.55, bx + lean, 128 - h);
+    grCtx.stroke();
+  }
+  const grassTuftMap = reg(
+    configureTexture(new THREE.CanvasTexture(grC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 13f. Subtle Seamless Horizontal Water Ripple Sheen for Lake Kawaguchiko
+  const [wrC, wrCtx] = makeCanvas(256, 256);
+  wrCtx.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 160; i++) {
+    const x = hash2D(i, 3.2) * 256;
+    const y = hash2D(i, 6.4) * 256;
+    const w = 22 + hash2D(i, 1.9) * 68;
+    const a = 0.08 + hash2D(i, 5.1) * 0.16;
+    wrCtx.fillStyle = `rgba(220,235,255,${a})`;
+    wrCtx.fillRect(x, y, w, 1.5);
+    wrCtx.fillRect(x - 256, y, w, 1.5);
+  }
+  const waterRippleMap = reg(configureTexture(new THREE.CanvasTexture(wrC), aniso, true, 6, 10));
 
   // 14. Soft Smoke / Spray Sprite
   const [smC, smCtx] = makeCanvas(128, 128);
@@ -643,7 +907,15 @@ export function createProceduralTextures(maxAnisotropy: number): ProceduralTextu
     gantryBanner,
     rockMap,
     rockBump,
+    groundDetailMap,
+    groundDetailBump,
     barkMap,
+    barkBump,
+    cedarBoughMap,
+    pineBoughMap,
+    sakuraBlossomMap,
+    grassTuftMap,
+    waterRippleMap,
     smokeSprite,
     sakuraPetal,
     sparkSprite,
