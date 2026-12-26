@@ -46,6 +46,7 @@ const INITIAL_CONFIG: GameConfig = {
 };
 
 export default function App() {
+  const rootRef = useRef<HTMLDivElement | null>(null);
   const canvasMountRef = useRef<HTMLDivElement | null>(null);
   const engineRef = useRef<FujiGameEngine | null>(null);
 
@@ -54,6 +55,7 @@ export default function App() {
   const [config, setConfig] = useState<GameConfig>(INITIAL_CONFIG);
   const [minimapPoints, setMinimapPoints] = useState<MinimapPoint[]>([]);
   const [trackLengthM, setTrackLengthM] = useState<number>(2000);
+  const [isFullscreen, setIsFullscreen] = useState(false);
 
   useEffect(() => {
     const mount = canvasMountRef.current;
@@ -95,8 +97,48 @@ export default function App() {
     [],
   );
 
+  useEffect(() => {
+    const syncFullscreen = () => {
+      const doc = document as Document & { webkitFullscreenElement?: Element | null };
+      setIsFullscreen(Boolean(doc.fullscreenElement || doc.webkitFullscreenElement));
+    };
+    syncFullscreen();
+    document.addEventListener('fullscreenchange', syncFullscreen);
+    document.addEventListener('webkitfullscreenchange', syncFullscreen);
+    return () => {
+      document.removeEventListener('fullscreenchange', syncFullscreen);
+      document.removeEventListener('webkitfullscreenchange', syncFullscreen);
+    };
+  }, []);
+
+  const handleToggleFullscreen = useCallback(() => {
+    const doc = document as Document & {
+      webkitFullscreenElement?: Element | null;
+      webkitExitFullscreen?: () => Promise<void> | void;
+    };
+    const el = rootRef.current as (HTMLDivElement & {
+      webkitRequestFullscreen?: () => Promise<void> | void;
+    }) | null;
+
+    if (doc.fullscreenElement || doc.webkitFullscreenElement) {
+      if (doc.exitFullscreen) {
+        doc.exitFullscreen().catch(() => {});
+      } else if (doc.webkitExitFullscreen) {
+        doc.webkitExitFullscreen();
+      }
+      return;
+    }
+
+    if (!el) return;
+    if (el.requestFullscreen) {
+      el.requestFullscreen().catch(() => {});
+    } else if (el.webkitRequestFullscreen) {
+      el.webkitRequestFullscreen();
+    }
+  }, []);
+
   return (
-    <div className="relative w-full h-full overflow-hidden bg-[#090b10]">
+    <div ref={rootRef} className="relative w-full h-full overflow-hidden bg-[#090b10]">
       {/* Isolated WebGL canvas container — React HUD updates never re-mount or interrupt 60fps loop */}
       <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
 
@@ -106,6 +148,8 @@ export default function App() {
         config={config}
         minimapPoints={minimapPoints}
         trackLengthM={trackLengthM}
+        isFullscreen={isFullscreen}
+        onToggleFullscreen={handleToggleFullscreen}
         onStart={handleStart}
         onResume={handleResume}
         onPause={handlePause}

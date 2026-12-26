@@ -7,6 +7,8 @@ import {
   CloudSnow,
   Gamepad2,
   Lightbulb,
+  Maximize2,
+  Minimize2,
   Moon,
   Pause,
   Play,
@@ -51,6 +53,8 @@ interface GameHudProps {
   config: GameConfig;
   minimapPoints: MinimapPoint[];
   trackLengthM: number;
+  isFullscreen: boolean;
+  onToggleFullscreen: () => void;
   onStart: () => void;
   onResume: () => void;
   onPause: () => void;
@@ -144,6 +148,8 @@ export const GameHud: React.FC<GameHudProps> = ({
   config,
   minimapPoints,
   trackLengthM,
+  isFullscreen,
+  onToggleFullscreen,
   onStart,
   onResume,
   onPause,
@@ -176,6 +182,16 @@ export const GameHud: React.FC<GameHudProps> = ({
   if (phase === 'title') {
     return (
       <div className="pointer-events-none fixed inset-0 z-20 flex flex-col justify-between p-6 sm:p-10">
+        <button
+          type="button"
+          onClick={onToggleFullscreen}
+          className="pointer-events-auto fixed top-6 right-6 sm:top-10 sm:right-10 w-9 h-9 flex items-center justify-center bg-[#0a0d14]/86 hover:bg-[#1a202c] border border-white/12 rounded-sm text-white/85 cursor-pointer"
+          title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Enter Fullscreen'}
+          aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+        >
+          {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+        </button>
+
         {/* Top-left atmospheric title lockup over calm negative space */}
         <div className="max-w-lg">
           <div className="m-stripe-bar h-1 w-28 mb-3 rounded-xs" />
@@ -304,6 +320,16 @@ export const GameHud: React.FC<GameHudProps> = ({
             <span className="text-white/25">|</span>
             <span>{hud.activeWeather}</span>
           </div>
+
+          <button
+            type="button"
+            onClick={onToggleFullscreen}
+            className="w-9 h-9 flex items-center justify-center bg-[#0a0d14]/86 hover:bg-[#1a202c] border border-white/12 rounded-sm text-white/85 cursor-pointer"
+            title={isFullscreen ? 'Exit Fullscreen (Esc)' : 'Enter Fullscreen'}
+            aria-label={isFullscreen ? 'Exit Fullscreen' : 'Enter Fullscreen'}
+          >
+            {isFullscreen ? <Minimize2 className="w-4 h-4" /> : <Maximize2 className="w-4 h-4" />}
+          </button>
 
           <button
             type="button"
