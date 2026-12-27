@@ -880,16 +880,28 @@ function buildWheel(
   treadGeo.setAttribute('uv', new THREE.Float32BufferAttribute(treadUvs, 2));
   treadGeo.setIndex(treadIndices);
   treadGeo.computeVertexNormals();
-  preparePbrGeo(treadGeo, true);
+  // Stitch radial seam normals (i = 0 vs i = treadSegsRadial) for seamless tyre lighting
+  const tNorm = treadGeo.getAttribute('normal');
+  const seamBase = treadSegsRadial * row;
+  for (let j = 0; j < row; j++) {
+    const nx = (tNorm.getX(j) + tNorm.getX(seamBase + j)) * 0.5;
+    const ny = (tNorm.getY(j) + tNorm.getY(seamBase + j)) * 0.5;
+    const nz = (tNorm.getZ(j) + tNorm.getZ(seamBase + j)) * 0.5;
+    const nLen = Math.hypot(nx, ny, nz) || 1;
+    tNorm.setXYZ(j, nx / nLen, ny / nLen, nz / nLen);
+    tNorm.setXYZ(seamBase + j, nx / nLen, ny / nLen, nz / nLen);
+  }
+  tNorm.needsUpdate = true;
+  preparePbrGeo(treadGeo, false);
   const treadMesh = new THREE.Mesh(treadGeo, tireTreadMat);
   treadMesh.castShadow = true;
   treadMesh.receiveShadow = true;
   spinGroup.add(treadMesh);
 
-  // 2. Sculpted Outer & Inner Tire Sidewall Rings (seamless shoulder tuck into tread edge)
+  // 2. Sculpted Outer & Inner Tire Sidewall Rings (exact flush shoulder tuck into tread edge)
   const buildSidewallRing = (xSign: 1 | -1) => {
     const innerR = rimR - 0.010;
-    const outerR = radius - 0.019;
+    const outerR = radius - 0.022;
     const ringGeo = new THREE.RingGeometry(innerR, outerR, 64, 4);
     const pos = ringGeo.getAttribute('position');
     const uv = ringGeo.getAttribute('uv');
@@ -898,18 +910,18 @@ function buildWheel(
       const py = pos.getY(k);
       const r = Math.hypot(px, py);
       const t = clamp((r - innerR) / (outerR - innerR), 0, 1);
-      // Realistic radial ply bulge + crisp rim protector lip
-      const rimProtector = Math.exp(-((t / 0.14) ** 2)) * 0.004;
-      const bulge = Math.sin(t * Math.PI) * 0.0085 + rimProtector;
+      // Realistic radial ply bulge + subtle rim protector lip
+      const rimProtector = Math.exp(-((t / 0.14) ** 2)) * 0.003;
+      const bulge = Math.sin(t * Math.PI) * 0.0075 + rimProtector;
       pos.setZ(k, bulge);
       const maxD = radius;
       uv.setXY(k, 0.5 + px / (maxD * 2), 0.5 + py / (maxD * 2));
     }
     ringGeo.rotateY(xSign > 0 ? Math.PI / 2 : -Math.PI / 2);
     ringGeo.computeVertexNormals();
-    preparePbrGeo(ringGeo, true);
+    preparePbrGeo(ringGeo, false);
     const mesh = new THREE.Mesh(ringGeo, tireSidewallMat);
-    mesh.position.x = xSign * (hw - 0.001);
+    mesh.position.x = xSign * (hw - 0.002);
     mesh.castShadow = true;
     mesh.receiveShadow = true;
     return mesh;
@@ -917,17 +929,17 @@ function buildWheel(
   spinGroup.add(buildSidewallRing(1));
   spinGroup.add(buildSidewallRing(-1));
 
-  // 3. Forged Stepped Outer Rim Lip, Bead Flange & Deep Inner Barrel
-  const lipGeo = new THREE.TorusGeometry(rimR, 0.013, 14, 56);
+  // 3. Forged Stepped Outer Rim Lip, Bead Flange & Deep Inner Barrel (zero coplanar torus overlap)
+  const lipGeo = new THREE.TorusGeometry(rimR, 0.0105, 16, 56);
   lipGeo.rotateY(Math.PI / 2);
   const outerLip = new THREE.Mesh(lipGeo, spokeMat);
-  outerLip.position.x = side * (hw - 0.012);
+  outerLip.position.x = side * (hw - 0.013);
   spinGroup.add(outerLip);
 
-  const diamondLipGeo = new THREE.TorusGeometry(rimR - 0.006, 0.005, 10, 56);
+  const diamondLipGeo = new THREE.TorusGeometry(rimR - 0.003, 0.0032, 12, 56);
   diamondLipGeo.rotateY(Math.PI / 2);
   const diamondLip = new THREE.Mesh(diamondLipGeo, sheenMat);
-  diamondLip.position.x = side * (hw - 0.008);
+  diamondLip.position.x = side * (hw - 0.002);
   spinGroup.add(diamondLip);
 
   const innerLip = new THREE.Mesh(lipGeo, spokeMat);
@@ -947,7 +959,7 @@ function buildWheel(
   );
   spinGroup.add(innerBarrel);
 
-  // 4. CNC-Sculpted Forged 826M Concave Woven Y-Spoke Mesh (chamfered tapered ribs + diamond-cut faces)
+  // 4. CNC-Sculpted Forged 826M Concave Woven Y-Spoke Mesh (clean uniform spoke shading)
   const makeSpokeBar = (
     r0: number,
     a0: number,
@@ -957,29 +969,19 @@ function buildWheel(
     x1: number,
     thickRoot: number,
     thickTip: number,
-    edge = false,
   ) => {
     const pStart = new THREE.Vector3(x0, Math.cos(a0) * r0, Math.sin(a0) * r0);
     const pEnd = new THREE.Vector3(x1, Math.cos(a1) * r1, Math.sin(a1) * r1);
     const dir = new THREE.Vector3().subVectors(pEnd, pStart);
     const len = dir.length();
     const mid = new THREE.Vector3().addVectors(pStart, pEnd).multiplyScalar(0.5);
-    const spokeGeo = new THREE.CylinderGeometry(thickTip * 0.62, thickRoot * 0.68, len, 6, 1);
+    const spokeGeo = new THREE.CylinderGeometry(thickTip * 0.62, thickRoot * 0.68, len, 8, 1);
     spokeGeo.scale(1.18, 1, 0.86);
     const mesh = new THREE.Mesh(spokeGeo, spokeMat);
     mesh.position.copy(mid);
     mesh.quaternion.setFromUnitVectors(new THREE.Vector3(0, 1, 0), dir.normalize());
     mesh.castShadow = true;
     spinGroup.add(mesh);
-
-    if (edge) {
-      const gleamGeo = new THREE.CylinderGeometry(thickTip * 0.26, thickRoot * 0.30, len * 0.95, 4, 1);
-      const gleam = new THREE.Mesh(gleamGeo, sheenMat);
-      gleam.position.copy(mid);
-      gleam.position.x += side * thickRoot * 0.56;
-      gleam.quaternion.copy(mesh.quaternion);
-      spinGroup.add(gleam);
-    }
   };
 
   for (let i = 0; i < 5; i++) {
@@ -990,9 +992,9 @@ function buildWheel(
     for (const sideFork of [-1, 1]) {
       const aRoot = baseAngle + sideFork * 0.14;
       const aSplit = baseAngle + sideFork * 0.25;
-      makeSpokeBar(0.056, aRoot, rimR * 0.58, aSplit, xHub, xMid, 0.016, 0.013, true);
-      makeSpokeBar(rimR * 0.56, aSplit, rimR - 0.008, aSplit + 0.165, xMid, xRim, 0.0125, 0.010, false);
-      makeSpokeBar(rimR * 0.56, aSplit, rimR - 0.008, aSplit - 0.165, xMid, xRim, 0.0125, 0.010, true);
+      makeSpokeBar(0.056, aRoot, rimR * 0.58, aSplit, xHub, xMid, 0.016, 0.013);
+      makeSpokeBar(rimR * 0.56, aSplit, rimR - 0.008, aSplit + 0.165, xMid, xRim, 0.0125, 0.010);
+      makeSpokeBar(rimR * 0.56, aSplit, rimR - 0.008, aSplit - 0.165, xMid, xRim, 0.0125, 0.010);
     }
 
     const lugAngle = baseAngle + Math.PI / 5;
@@ -1034,14 +1036,16 @@ function buildWheel(
 
   // 5. Cross-Drilled M Carbon-Ceramic Brake Rotor
   const brakeDiscMat = new THREE.MeshStandardMaterial({
+    color: 0x8b9199,
     map: textures.brakeDiscMap,
     normalMap: textures.brakeDiscNormal,
-    normalScale: new THREE.Vector2(1.1, 1.1),
+    normalScale: new THREE.Vector2(0.75, 0.75),
     roughnessMap: textures.brakeDiscRoughness,
     bumpMap: textures.brakeDiscBump,
-    bumpScale: 0.007,
-    roughness: 0.36,
-    metalness: 0.90,
+    bumpScale: 0.005,
+    roughness: 0.48,
+    metalness: 0.74,
+    envMapIntensity: 0.32,
     emissive: new THREE.Color(0xff4400),
     emissiveIntensity: 0,
   });
@@ -1233,45 +1237,38 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   });
 
   const wheelSpokeMat = new THREE.MeshPhysicalMaterial({
-    color: 0x11151c,
-    normalMap: textures.brushedMetalNormal,
-    normalScale: new THREE.Vector2(0.18, 0.18),
-    roughnessMap: textures.brushedMetalRoughness,
+    color: 0x181c24,
     roughness: 0.38,
-    metalness: 0.86,
-    clearcoat: 0.34,
-    clearcoatRoughness: 0.20,
-    envMapIntensity: 0.58,
+    metalness: 0.80,
+    clearcoat: 0.16,
+    clearcoatRoughness: 0.28,
+    envMapIntensity: 0.36,
   });
   const wheelSheenMat = new THREE.MeshPhysicalMaterial({
-    color: 0xa4aebc,
-    map: textures.brushedMetalMap,
-    normalMap: textures.brushedMetalNormal,
-    normalScale: new THREE.Vector2(0.22, 0.22),
-    roughness: 0.24,
-    metalness: 0.92,
-    anisotropy: 0.75,
-    envMapIntensity: 0.68,
+    color: 0x6f7782,
+    roughness: 0.36,
+    metalness: 0.82,
+    envMapIntensity: 0.38,
   });
-  const lugMat = new THREE.MeshStandardMaterial({ color: 0xc2cad6, roughness: 0.26, metalness: 0.92, envMapIntensity: 0.68 });
+  const lugMat = new THREE.MeshStandardMaterial({ color: 0x9ca4b0, roughness: 0.34, metalness: 0.85, envMapIntensity: 0.40 });
   const tireTreadMat = new THREE.MeshStandardMaterial({
-    color: 0x747982,
+    color: 0x5c6068,
     map: textures.tireTreadMap,
     normalMap: textures.tireTreadNormal,
-    normalScale: new THREE.Vector2(1.45, 1.45),
+    normalScale: new THREE.Vector2(0.65, 0.65),
     roughnessMap: textures.tireTreadRoughness,
-    roughness: 0.90,
+    roughness: 0.92,
     metalness: 0.0,
-    envMapIntensity: 0.16,
+    envMapIntensity: 0.05,
   });
   const tireSidewallMat = new THREE.MeshStandardMaterial({
-    color: 0x70757e,
+    color: 0x5c6068,
     map: textures.tireSidewallMap,
     normalMap: textures.tireSidewallNormal,
-    normalScale: new THREE.Vector2(1.25, 1.25),
-    roughness: 0.88,
+    normalScale: new THREE.Vector2(0.45, 0.45),
+    roughness: 0.90,
     metalness: 0.0,
-    envMapIntensity: 0.16,
+    envMapIntensity: 0.05,
   });
   const caliperMat = new THREE.MeshPhysicalMaterial({
     color: 0xe2a824,

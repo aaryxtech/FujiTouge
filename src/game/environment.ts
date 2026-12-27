@@ -189,7 +189,7 @@ export class DynamicEnvironment {
     // 2. Natural Outdoor AAA Lighting Rig (Key Shadow Caster + Sky/Ground Bounce + Atmospheric Rim)
     const isMobileEnv = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(window.innerWidth, window.innerHeight) < 640;
     const shadowRes = isSoftwareGl || isMobileEnv ? 1024 : 2048;
-    this.sunLight = new THREE.DirectionalLight(0xfff2dc, 1.38);
+    this.sunLight = new THREE.DirectionalLight(0xfff2dc, 1.48);
     this.sunLight.castShadow = !isSoftwareGl;
     this.sunLight.shadow.mapSize.width = shadowRes;
     this.sunLight.shadow.mapSize.height = shadowRes;
@@ -205,7 +205,7 @@ export class DynamicEnvironment {
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x3b352c, 0.84);
+    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x464036, 0.92);
     scene.add(this.hemiLight);
 
     this.rimLight = new THREE.DirectionalLight(0x82ace3, 0.22);
@@ -353,12 +353,12 @@ export class DynamicEnvironment {
     }
     this.sunLight.color.copy(this._sunColor);
     const weatherDim = w === 'storm' ? 0.35 : w === 'rain' ? 0.55 : w === 'snow' ? 0.65 : 1.0;
-    const baseIntensity = THREE.MathUtils.lerp(1.38, 0.58, nightF) * weatherDim;
+    const baseIntensity = THREE.MathUtils.lerp(1.48, 0.58, nightF) * weatherDim;
     this.sunLight.intensity = baseIntensity + this.state.lightningFlash * 3.8;
 
     this.hemiLight.color.copy(this._curZenith).lerp(this._curHorizon, 0.55);
-    this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x3b352c);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.84, 0.42, nightF) + this.state.lightningFlash * 1.4;
+    this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x464036);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.92, 0.42, nightF) + this.state.lightningFlash * 1.4;
 
     this.rimLight.color.setHex(nightF > 0.5 ? 0x5278b8 : 0x82ace3);
     this.rimLight.intensity = THREE.MathUtils.lerp(0.22, 0.20, nightF);
