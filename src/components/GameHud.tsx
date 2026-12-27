@@ -314,9 +314,6 @@ export const GameHud: React.FC<GameHudProps> = ({
               <Play className="w-5 h-5 fill-current" />
               Drive
             </button>
-            <div className="text-[11px] sm:text-xs tracking-[0.12em] text-white/75 hud-panel px-3.5 py-2 rounded-md">
-              WASD / Arrows Drive · Space Drift · C Camera · L Lights · Esc Pause
-            </div>
           </div>
 
           <div className="text-[11px] font-mono-num text-white/65 tracking-[0.12em] uppercase text-left sm:text-right">
