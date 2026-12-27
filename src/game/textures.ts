@@ -18,6 +18,86 @@ function makeRng(seed: number): () => number {
   };
 }
 
+function hashGrid(ix: number, iy: number, period: number, seed = 0): number {
+  const wx = ((ix % period) + period) % period;
+  const wy = ((iy % period) + period) % period;
+  let h = (Math.imul(wx + 19, 374761393) + Math.imul(wy + 37, 668265263) + Math.imul(seed, 1442695041)) | 0;
+  h = Math.imul(h ^ (h >>> 13), 1274126177);
+  return ((h ^ (h >>> 16)) >>> 0) * 2.3283064365386963e-10;
+}
+
+function tileNoise(u: number, v: number, period: number, seed = 0): number {
+  const x = u * period;
+  const y = v * period;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  const fx = x - ix;
+  const fy = y - iy;
+  const sx = fx * fx * (3 - 2 * fx);
+  const sy = fy * fy * (3 - 2 * fy);
+  const a = hashGrid(ix, iy, period, seed);
+  const b = hashGrid(ix + 1, iy, period, seed);
+  const c = hashGrid(ix, iy + 1, period, seed);
+  const d = hashGrid(ix + 1, iy + 1, period, seed);
+  return a + (b - a) * sx + (c - a) * sy + (a - b - c + d) * sx * sy;
+}
+
+function tileFbm(u: number, v: number, basePeriod: number, octaves: number, seed = 0): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let i = 0; i < octaves; i++) {
+    sum += tileNoise(u, v, p, seed + i * 17) * amp;
+    norm += amp;
+    p *= 2;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+function tileRidged(u: number, v: number, basePeriod: number, octaves: number, seed = 0): number {
+  let sum = 0;
+  let amp = 0.5;
+  let norm = 0;
+  let p = basePeriod;
+  for (let i = 0; i < octaves; i++) {
+    const n = 1 - Math.abs(tileNoise(u, v, p, seed + i * 31) * 2 - 1);
+    sum += n * n * amp;
+    norm += amp;
+    p *= 2;
+    amp *= 0.5;
+  }
+  return sum / norm;
+}
+
+function tileVoronoi(u: number, v: number, cells: number, seed = 0): { d1: number; edge: number; cellId: number } {
+  const x = u * cells;
+  const y = v * cells;
+  const ix = Math.floor(x);
+  const iy = Math.floor(y);
+  let d1 = 9;
+  let d2 = 9;
+  let cid = 0;
+  for (let dy = -1; dy <= 1; dy++) {
+    for (let dx = -1; dx <= 1; dx++) {
+      const cx = ix + dx;
+      const cy = iy + dy;
+      const px = cx + 0.16 + 0.68 * hashGrid(cx, cy, cells, seed);
+      const py = cy + 0.16 + 0.68 * hashGrid(cx, cy, cells, seed + 101);
+      const dist = Math.hypot(x - px, y - py);
+      if (dist < d1) {
+        d2 = d1;
+        d1 = dist;
+        cid = hashGrid(cx, cy, cells, seed + 211);
+      } else if (dist < d2) {
+        d2 = dist;
+      }
+    }
+  }
+  return { d1, edge: d2 - d1, cellId: cid };
+}
+
 function makeCanvas(w: number, h: number): [HTMLCanvasElement, CanvasRenderingContext2D] {
   const canvas = document.createElement('canvas');
   canvas.width = w;
@@ -115,12 +195,18 @@ export interface ProceduralTextureSet {
   // Terrain & Nature
   rockMap: THREE.CanvasTexture;
   rockNormal: THREE.CanvasTexture;
+  rockRoughness: THREE.CanvasTexture;
   groundDetailMap: THREE.CanvasTexture;
   groundDetailNormal: THREE.CanvasTexture;
+  groundDetailRoughness: THREE.CanvasTexture;
+  soilMap: THREE.CanvasTexture;
+  soilNormal: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
   barkNormal: THREE.CanvasTexture;
   cedarBoughMap: THREE.CanvasTexture;
   pineNeedleFanMap: THREE.CanvasTexture;
+  deciduousLeafMap: THREE.CanvasTexture;
+  bushFoliageMap: THREE.CanvasTexture;
   sakuraBlossomMap: THREE.CanvasTexture;
   grassTuftMap: THREE.CanvasTexture;
   fernFrondMap: THREE.CanvasTexture;
@@ -1165,169 +1251,245 @@ export function createProceduralTextures(
     configureTexture(new THREE.CanvasTexture(rtC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 12. Stratified Mossy Granite/Basalt Rock + Real Normal Map (direct ImageData — 25× faster!)
-  const [rkC, rkCtx] = makeCanvas(512, 512);
-  const rkImg = rkCtx.createImageData(512, 512);
+  // 12. Photorealistic Seamless Fractured Basalt / Granite Rock PBR (Albedo + Normal + Roughness)
+  const ENV_SZ = isSoft ? 256 : 512;
+  const [rkC, rkCtx] = makeCanvas(ENV_SZ, ENV_SZ);
+  const rkImg = rkCtx.createImageData(ENV_SZ, ENV_SZ);
   const rkd = rkImg.data;
-  const rkbd = new Uint8ClampedArray(512 * 512 * 4);
-  for (let y = 0; y < 512; y++) {
-    const strata = Math.sin(y * 0.05) * 14 + Math.cos(y * 0.14) * 7;
-    const row = y * 512;
-    for (let x = 0; x < 512; x++) {
-      const n1 = Math.sin(x * 0.04 + strata * 0.08) * 11 + Math.cos((x + y) * 0.09) * 8;
-      const g = (rng() * 34 - 17) | 0;
-      const moss = Math.sin(x * 0.025 + Math.cos(y * 0.03) * 1.6) > 0.62 && rng() > 0.25;
-      const tone = Math.min(200, Math.max(40, (112 + strata + n1 + g) | 0));
-      const idx = (row + x) << 2;
-      if (moss) {
-        rkd[idx] = (78 + g * 0.5) | 0;
-        rkd[idx + 1] = (96 + g * 0.6) | 0;
-        rkd[idx + 2] = 48;
-      } else {
-        rkd[idx] = tone;
-        rkd[idx + 1] = tone + 2;
-        rkd[idx + 2] = tone - 1;
+  const rkbd = new Uint8ClampedArray(ENV_SZ * ENV_SZ * 4);
+  const [rkR, rkrCtx] = makeCanvas(ENV_SZ, ENV_SZ);
+  const rkRImg = rkrCtx.createImageData(ENV_SZ, ENV_SZ);
+  const rkr = rkRImg.data;
+
+  for (let y = 0; y < ENV_SZ; y++) {
+    const v = y / ENV_SZ;
+    const row = y * ENV_SZ;
+    for (let x = 0; x < ENV_SZ; x++) {
+      const u = x / ENV_SZ;
+      // Domain warp breaks any geometric repetition
+      const wu = u + (tileFbm(u, v, 4, 3, 11) - 0.5) * 0.14;
+      const wv = v + (tileFbm(u, v, 4, 3, 29) - 0.5) * 0.14;
+      const vor1 = tileVoronoi(wu, wv, 6, 3);
+      const vor2 = tileVoronoi(wu, wv, 14, 71);
+      const ridge = tileRidged(wu, wv, 6, 4, 19);
+      const grain = tileFbm(u, v, 24, 3, 53);
+
+      // Sharp crack occlusion at Voronoi boundaries + micro fractures
+      const crack1 = Math.min(1, vor1.edge / 0.14);
+      const crack2 = Math.min(1, vor2.edge / 0.18);
+      const fissure = Math.pow(crack1, 0.55) * (0.65 + 0.35 * Math.pow(crack2, 0.6));
+      const plateShade = (vor1.cellId - 0.5) * 26;
+      const baseH = 0.22 + fissure * 0.52 + ridge * 0.22 + (grain - 0.5) * 0.12;
+
+      // Natural weathered dark basalt / granite tones with subtle warm mineral & crevice moss
+      const lichen = Math.max(0, tileFbm(u, v, 5, 3, 89) - 0.62) * 2.5 * crack1;
+      const tone = 72 + baseH * 88 + plateShade;
+      let r = tone + 3 + (grain - 0.5) * 14;
+      let g = tone + 4 + (grain - 0.5) * 12;
+      let b = tone + 2 + (grain - 0.5) * 10;
+      if (lichen > 0.05) {
+        const lm = Math.min(0.65, lichen);
+        r = r + (66 - r) * lm;
+        g = g + (84 - g) * lm;
+        b = b + (48 - b) * lm;
       }
+      const ao = 0.52 + 0.48 * fissure;
+      const idx = (row + x) << 2;
+      rkd[idx] = Math.min(255, Math.max(16, (r * ao) | 0));
+      rkd[idx + 1] = Math.min(255, Math.max(16, (g * ao) | 0));
+      rkd[idx + 2] = Math.min(255, Math.max(16, (b * ao) | 0));
       rkd[idx + 3] = 255;
-      const bv = Math.min(245, Math.max(15, (128 + strata * 2.2 + n1 * 2 + g * 2) | 0));
-      rkbd[idx] = bv;
+
+      const bh = Math.min(250, Math.max(6, (baseH * 255) | 0));
+      rkbd[idx] = bh;
+
+      // Cracks are ultra-matte (245), exposed fracture faces slightly less rough (198-235)
+      const rv = Math.min(252, Math.max(185, (244 - fissure * 34 - grain * 18) | 0));
+      rkr[idx] = rv;
+      rkr[idx + 1] = rv;
+      rkr[idx + 2] = rv;
+      rkr[idx + 3] = 255;
     }
   }
   rkCtx.putImageData(rkImg, 0, 0);
-  // Layered rock fracture fissures
-  const [rkB, rkbCtx] = makeCanvas(512, 512);
-  const rkBImg = rkbCtx.createImageData(512, 512);
-  for (let i = 0; i < rkbd.length; i += 4) {
-    rkBImg.data[i] = rkBImg.data[i + 1] = rkBImg.data[i + 2] = rkbd[i];
-    rkBImg.data[i + 3] = 255;
-  }
-  rkbCtx.putImageData(rkBImg, 0, 0);
-  for (let i = 0; i < 95; i++) {
-    const sx = rng() * 512;
-    const sy = rng() * 512;
-    rkCtx.strokeStyle = 'rgba(24,26,28,0.44)';
-    rkbCtx.strokeStyle = 'rgba(18,18,18,0.68)';
-    rkCtx.lineWidth = 1.6 + rng() * 1.6;
-    rkbCtx.lineWidth = 2.8;
-    rkCtx.beginPath();
-    rkbCtx.beginPath();
-    rkCtx.moveTo(sx, sy);
-    rkbCtx.moveTo(sx, sy);
-    let cx = sx;
-    let cy = sy;
-    for (let s = 0; s < 6; s++) {
-      cx += (rng() - 0.35) * 54;
-      cy += (rng() - 0.5) * 20;
-      rkCtx.lineTo(cx, cy);
-      rkbCtx.lineTo(cx, cy);
-    }
-    rkCtx.stroke();
-    rkbCtx.stroke();
-  }
+  rkrCtx.putImageData(rkRImg, 0, 0);
   const rockMap = reg(configureTexture(new THREE.CanvasTexture(rkC), aniso, true, 16, 16));
-  const rockNormal = heightToNormal(rkB, 2.8, 16, 16);
+  const rockNormal = rgbaToNormal(rkbd, ENV_SZ, ENV_SZ, 3.8, 16, 16);
+  const rockRoughness = reg(configureTexture(new THREE.CanvasTexture(rkR), aniso, false, 16, 16));
 
-  // 12b. Organic Soil, Grass, Moss & Small Pebble Ground Detail (direct ImageData — 25× faster!)
-  const [gdC, gdCtx] = makeCanvas(512, 512);
-  const gdImg = gdCtx.createImageData(512, 512);
+  // 12b. Seamless Natural Mountain Meadow Turf & Moss PBR (Albedo + Normal + Roughness)
+  const [gdC, gdCtx] = makeCanvas(ENV_SZ, ENV_SZ);
+  const gdImg = gdCtx.createImageData(ENV_SZ, ENV_SZ);
   const gdd = gdImg.data;
-  const gdbd = new Uint8ClampedArray(512 * 512 * 4);
-  for (let y = 0; y < 512; y++) {
-    const sy = Math.sin(y * 0.036);
-    const row = y * 512;
-    for (let x = 0; x < 512; x++) {
-      const m = Math.sin(x * 0.032 + sy * 1.5) * 18 + Math.cos(x * 0.085 - y * 0.072) * 11;
-      const g = (rng() * 54 - 27) | 0;
-      const warm = m > 5;
-      const base = Math.min(238, Math.max(95, (186 + m + g) | 0));
+  const gdbd = new Uint8ClampedArray(ENV_SZ * ENV_SZ * 4);
+  const [gdR, gdrCtx] = makeCanvas(ENV_SZ, ENV_SZ);
+  const gdRImg = gdrCtx.createImageData(ENV_SZ, ENV_SZ);
+  const gdr = gdRImg.data;
+
+  for (let y = 0; y < ENV_SZ; y++) {
+    const v = y / ENV_SZ;
+    const row = y * ENV_SZ;
+    for (let x = 0; x < ENV_SZ; x++) {
+      const u = x / ENV_SZ;
+      const macro = tileFbm(u, v, 4, 3, 7);
+      const blade = tileFbm(u * 1.4, v * 0.45, 24, 3, 41); // anisotropic grass thatch grain
+      const micro = tileNoise(u, v, 64, 93);
+      const h = 0.25 + macro * 0.30 + blade * 0.30 + micro * 0.15;
+
+      // Neutral-natural luminance base so terrain shader & vertex tints retain rich depth (no washed-out 186 pastel!)
+      const dryPatch = Math.max(0, (macro - 0.54) * 2.2);
+      const lush = 0.72 + blade * 0.36 + (micro - 0.5) * 0.16;
+      const r = (128 + dryPatch * 32) * lush;
+      const g = (146 + dryPatch * 8) * lush;
+      const b = (112 - dryPatch * 10) * lush;
+
       const idx = (row + x) << 2;
-      gdd[idx] = warm ? base + 10 : base - 4;
-      gdd[idx + 1] = warm ? base - 4 : base + 7;
-      gdd[idx + 2] = warm ? base - 16 : base - 8;
+      gdd[idx] = Math.min(240, Math.max(30, r | 0));
+      gdd[idx + 1] = Math.min(240, Math.max(34, g | 0));
+      gdd[idx + 2] = Math.min(240, Math.max(24, b | 0));
       gdd[idx + 3] = 255;
-      gdbd[idx] = Math.min(245, Math.max(20, (128 + m * 2 + g * 2) | 0));
+
+      gdbd[idx] = Math.min(248, Math.max(12, (h * 255) | 0));
+      const rv = Math.min(250, Math.max(198, (238 - blade * 24 - micro * 12) | 0));
+      gdr[idx] = rv;
+      gdr[idx + 1] = rv;
+      gdr[idx + 2] = rv;
+      gdr[idx + 3] = 255;
     }
   }
   gdCtx.putImageData(gdImg, 0, 0);
+  // Crisp organic grass-blade directional texture overlay (wraps cleanly across tile edges)
+  for (let i = 0; i < (isSoft ? 900 : 2200); i++) {
+    const bx = rng() * ENV_SZ;
+    const by = rng() * ENV_SZ;
+    const len = 4 + rng() * 9;
+    const ang = -Math.PI * 0.5 + (rng() - 0.5) * 1.1;
+    const isDry = rng() > 0.78;
+    gdCtx.strokeStyle = isDry
+      ? `rgba(${164 + ((rng() * 24) | 0)},${150 + ((rng() * 20) | 0)},${102 + ((rng() * 14) | 0)},0.42)`
+      : `rgba(${88 + ((rng() * 28) | 0)},${116 + ((rng() * 34) | 0)},${64 + ((rng() * 20) | 0)},0.44)`;
+    gdCtx.lineWidth = 1.1 + rng() * 1.1;
+    for (const ox of [-ENV_SZ, 0, ENV_SZ]) {
+      if (bx + ox < -14 || bx + ox > ENV_SZ + 14) continue;
+      for (const oy of [-ENV_SZ, 0, ENV_SZ]) {
+        if (by + oy < -14 || by + oy > ENV_SZ + 14) continue;
+        gdCtx.beginPath();
+        gdCtx.moveTo(bx + ox, by + oy);
+        gdCtx.lineTo(bx + ox + Math.cos(ang) * len, by + oy + Math.sin(ang) * len);
+        gdCtx.stroke();
+      }
+    }
+  }
+  gdrCtx.putImageData(gdRImg, 0, 0);
   const groundDetailMap = reg(configureTexture(new THREE.CanvasTexture(gdC), aniso, true, 52, 52));
-  const groundDetailNormal = rgbaToNormal(gdbd, 512, 512, 2.2, 52, 52);
+  const groundDetailNormal = rgbaToNormal(gdbd, ENV_SZ, ENV_SZ, 2.8, 52, 52);
+  const groundDetailRoughness = reg(configureTexture(new THREE.CanvasTexture(gdR), aniso, false, 52, 52));
 
-  // 13. Scaly Plated Japanese Pine & Cedar Bark + Real Normal Map
+  // 12c. Seamless Volcanic Soil, Loam & Pebbles PBR (for steep banks, road shoulders & forest floor)
+  const [slC, slCtx] = makeCanvas(ENV_SZ, ENV_SZ);
+  const slImg = slCtx.createImageData(ENV_SZ, ENV_SZ);
+  const sld = slImg.data;
+  const slbd = new Uint8ClampedArray(ENV_SZ * ENV_SZ * 4);
+  for (let y = 0; y < ENV_SZ; y++) {
+    const v = y / ENV_SZ;
+    const row = y * ENV_SZ;
+    for (let x = 0; x < ENV_SZ; x++) {
+      const u = x / ENV_SZ;
+      const soil = tileFbm(u, v, 6, 4, 61);
+      const grit = tileNoise(u, v, 48, 79);
+      const pebbles = tileVoronoi(u, v, 20, 113);
+      const peb = pebbles.d1 < 0.24 ? (0.24 - pebbles.d1) * 4.1 : 0;
+      const h = 0.2 + soil * 0.45 + grit * 0.18 + peb * 0.35;
+      const shade = 0.72 + soil * 0.38 + (grit - 0.5) * 0.18;
+      const idx = (row + x) << 2;
+      sld[idx] = Math.min(220, Math.max(20, ((94 + peb * 38) * shade) | 0));
+      sld[idx + 1] = Math.min(220, Math.max(18, ((84 + peb * 36) * shade) | 0));
+      sld[idx + 2] = Math.min(220, Math.max(16, ((70 + peb * 34) * shade) | 0));
+      sld[idx + 3] = 255;
+      slbd[idx] = Math.min(248, Math.max(10, (h * 255) | 0));
+    }
+  }
+  slCtx.putImageData(slImg, 0, 0);
+  const soilMap = reg(configureTexture(new THREE.CanvasTexture(slC), aniso, true, 16, 16));
+  const soilNormal = rgbaToNormal(slbd, ENV_SZ, ENV_SZ, 3.2, 16, 16);
+
+  // 13. Deeply Furrowed Japanese Cedar & Red Pine Bark + Real Normal Map
   const [bkC, bkCtx] = makeCanvas(512, 512);
   const [bkB, bkbCtx] = makeCanvas(512, 512);
-  bkCtx.fillStyle = '#1f1612';
+  bkCtx.fillStyle = '#1b1410';
   bkCtx.fillRect(0, 0, 512, 512);
-  bkbCtx.fillStyle = '#202020';
+  bkbCtx.fillStyle = '#1c1c1c';
   bkbCtx.fillRect(0, 0, 512, 512);
-  for (let row = 0; row < 28; row++) {
-    const pyBase = (row / 28) * 512;
-    const cols = 10;
+  for (let row = 0; row < 32; row++) {
+    const pyBase = (row / 32) * 512;
+    const cols = 12;
     for (let col = 0; col < cols; col++) {
-      const px = ((col + (row % 2) * 0.5) / cols) * 512 + (rng() - 0.5) * 16;
-      const py = pyBase + (rng() - 0.5) * 8;
-      const rw = 20 + rng() * 14;
-      const rh = 11 + rng() * 9;
-      const shade = 74 + ((rng() * 58) | 0);
-      const gr = bkCtx.createRadialGradient(px - rw * 0.2, py - rh * 0.2, 2, px, py, rw);
-      gr.addColorStop(0, `rgb(${shade + 28},${shade + 14},${shade + 2})`);
-      gr.addColorStop(0.75, `rgb(${shade + 6},${shade - 2},${shade - 10})`);
-      gr.addColorStop(1, '#261a14');
+      const px = ((col + (row % 2) * 0.5) / cols) * 512 + (rng() - 0.5) * 14;
+      const py = pyBase + (rng() - 0.5) * 7;
+      const rw = 11 + rng() * 9;
+      const rh = 18 + rng() * 14;
+      const shade = 68 + ((rng() * 52) | 0);
+      const gr = bkCtx.createRadialGradient(px - rw * 0.2, py - rh * 0.2, 2, px, py, Math.max(rw, rh));
+      gr.addColorStop(0, `rgb(${shade + 26},${shade + 13},${shade + 3})`);
+      gr.addColorStop(0.75, `rgb(${shade + 4},${shade - 3},${shade - 9})`);
+      gr.addColorStop(1, '#201510');
       bkCtx.fillStyle = gr;
       bkCtx.beginPath();
-      bkCtx.ellipse(px, py, rw, rh, (rng() - 0.5) * 0.28, 0, Math.PI * 2);
+      bkCtx.ellipse(px, py, rw, rh, (rng() - 0.5) * 0.16, 0, Math.PI * 2);
       bkCtx.fill();
 
-      const bg = bkbCtx.createRadialGradient(px, py, 2, px, py, rw);
-      bg.addColorStop(0, '#f0f0f0');
-      bg.addColorStop(0.7, '#b2b2b2');
-      bg.addColorStop(1, '#1e1e1e');
+      const bg = bkbCtx.createRadialGradient(px, py, 2, px, py, Math.max(rw, rh));
+      bg.addColorStop(0, '#ededed');
+      bg.addColorStop(0.72, '#a8a8a8');
+      bg.addColorStop(1, '#1a1a1a');
       bkbCtx.fillStyle = bg;
       bkbCtx.beginPath();
-      bkbCtx.ellipse(px, py, rw, rh, (rng() - 0.5) * 0.28, 0, Math.PI * 2);
+      bkbCtx.ellipse(px, py, rw, rh, (rng() - 0.5) * 0.16, 0, Math.PI * 2);
       bkbCtx.fill();
     }
   }
   const barkMap = reg(configureTexture(new THREE.CanvasTexture(bkC), aniso, true, 1, 3));
-  const barkNormal = heightToNormal(bkB, 3.6, 1, 3);
+  const barkNormal = heightToNormal(bkB, 3.8, 1, 3);
 
-  // 13b. Realistic Japanese Cedar (Sugi) Feathered Needle Bough Card (alpha-cutout)
-  const [cedC, cedCtx] = makeCanvas(256, 256);
-  cedCtx.clearRect(0, 0, 256, 256);
-  // Central woody stem & drooping secondary branchlets
-  cedCtx.strokeStyle = '#332419';
-  cedCtx.lineWidth = 6;
+  // 13b. High-Detail Japanese Cedar (Sugi) Feathered Needle Bough Card (alpha-cutout)
+  const CED_SZ = isSoft ? 256 : 384;
+  const cedScale = CED_SZ / 256;
+  const [cedC, cedCtx] = makeCanvas(CED_SZ, CED_SZ);
+  cedCtx.clearRect(0, 0, CED_SZ, CED_SZ);
+  cedCtx.save();
+  cedCtx.scale(cedScale, cedScale);
+  cedCtx.strokeStyle = '#2d1f15';
+  cedCtx.lineWidth = 5.5;
   cedCtx.lineCap = 'round';
   cedCtx.beginPath();
   cedCtx.moveTo(128, 250);
-  cedCtx.lineTo(128, 24);
+  cedCtx.lineTo(128, 20);
   cedCtx.stroke();
-  for (let b = 0; b < 14; b++) {
-    const t = b / 13;
-    const by = 228 - t * 184;
-    const reach = (1 - Math.pow(t, 1.15)) * 96 + 22;
+  for (let b = 0; b < 17; b++) {
+    const t = b / 16;
+    const by = 232 - t * 194;
+    const reach = (1 - Math.pow(t, 1.12)) * 102 + 20;
     for (const side of [-1, 1]) {
-      const ex = 128 + side * reach * (0.8 + hash2D(b, side + 4) * 0.25);
-      const ey = by - 12 - (1 - t) * 16 + hash2D(b, side + 8) * 14;
-      cedCtx.strokeStyle = '#2d2016';
-      cedCtx.lineWidth = 3.2 - t * 1.5;
+      const ex = 128 + side * reach * (0.82 + hash2D(b, side + 4) * 0.24);
+      const ey = by - 10 - (1 - t) * 18 + hash2D(b, side + 8) * 14;
+      cedCtx.strokeStyle = '#281b12';
+      cedCtx.lineWidth = 3.0 - t * 1.4;
       cedCtx.beginPath();
       cedCtx.moveTo(128, by);
       cedCtx.quadraticCurveTo(128 + side * reach * 0.45, by - 4, ex, ey);
       cedCtx.stroke();
-      // Dense irregular overlapping needle fronds along each branchlet
-      const fronds = 14 + Math.floor((1 - t) * 10);
+      const fronds = 18 + Math.floor((1 - t) * 12);
       for (let f = 0; f < fronds; f++) {
         const ft = f / (fronds - 1);
         const fx = 128 + side * reach * ft * (0.9 + hash2D(b * 17 + f, 1.2) * 0.14);
-        const fy = by - ft * (by - ey) + (hash2D(b * 17 + f, 2.5) - 0.5) * 14;
-        const nLen = (16 + hash2D(b * 19 + f, 3.8) * 16) * (0.65 + (1 - t) * 0.4);
-        const nWid = 5.5 + hash2D(b * 19 + f, 4.1) * 5.0;
-        const ang = (side > 0 ? -0.35 : Math.PI + 0.35) + (hash2D(b * 23 + f, 5.2) - 0.5) * 1.25;
-        // Ambient occlusion: deeper inside & lower darker; outer sunlit tips lighter olive-emerald
-        const sun = 0.52 + ft * 0.38 + t * 0.22;
-        const r = Math.min(255, Math.round(38 * sun + hash2D(f, b) * 10));
-        const g = Math.min(255, Math.round(78 * sun + hash2D(b, f) * 16));
-        const bl = Math.min(255, Math.round(40 * sun + 6));
+        const fy = by - ft * (by - ey) + (hash2D(b * 17 + f, 2.5) - 0.5) * 13;
+        const nLen = (14 + hash2D(b * 19 + f, 3.8) * 15) * (0.68 + (1 - t) * 0.36);
+        const nWid = 4.2 + hash2D(b * 19 + f, 4.1) * 4.2;
+        const ang = (side > 0 ? -0.35 : Math.PI + 0.35) + (hash2D(b * 23 + f, 5.2) - 0.5) * 1.3;
+        const sun = 0.48 + ft * 0.42 + t * 0.20;
+        const r = Math.min(255, Math.round(35 * sun + hash2D(f, b) * 11));
+        const g = Math.min(255, Math.round(74 * sun + hash2D(b, f) * 18));
+        const bl = Math.min(255, Math.round(36 * sun + 7));
         cedCtx.save();
         cedCtx.translate(fx, fy);
         cedCtx.rotate(ang);
@@ -1339,17 +1501,79 @@ export function createProceduralTextures(
       }
     }
   }
-  // Top spire needle tuft
-  for (let i = 0; i < 20; i++) {
+  for (let i = 0; i < 24; i++) {
     const a = -Math.PI * 0.5 + (hash2D(i, 9.1) - 0.5) * 1.4;
-    const len = 14 + hash2D(i, 4.4) * 14;
-    cedCtx.fillStyle = `rgb(${44 + (i % 10)},${88 + (i % 18)},${46})`;
+    const len = 13 + hash2D(i, 4.4) * 14;
+    cedCtx.fillStyle = `rgb(${40 + (i % 10)},${84 + (i % 18)},${42})`;
     cedCtx.beginPath();
-    cedCtx.ellipse(128 + Math.cos(a) * len * 0.55, 28 + Math.sin(a) * len * 0.55, 9, 4.2, a, 0, Math.PI * 2);
+    cedCtx.ellipse(128 + Math.cos(a) * len * 0.55, 26 + Math.sin(a) * len * 0.55, 8.5, 3.8, a, 0, Math.PI * 2);
     cedCtx.fill();
   }
+  cedCtx.restore();
   const cedarBoughMap = reg(
     configureTexture(new THREE.CanvasTexture(cedC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  // 13c. Deciduous Broadleaf Crown Spray & Dense Mountain Shrub Foliage Cards (alpha-cutout)
+  const [decC, decCtx] = makeCanvas(CED_SZ, CED_SZ);
+  decCtx.clearRect(0, 0, CED_SZ, CED_SZ);
+  decCtx.save();
+  decCtx.scale(cedScale, cedScale);
+  decCtx.strokeStyle = '#332419';
+  decCtx.lineWidth = 4.2;
+  decCtx.lineCap = 'round';
+  decCtx.beginPath();
+  decCtx.moveTo(128, 246);
+  decCtx.quadraticCurveTo(124, 174, 130, 108);
+  decCtx.moveTo(127, 186);
+  decCtx.quadraticCurveTo(86, 152, 54, 114);
+  decCtx.moveTo(129, 166);
+  decCtx.quadraticCurveTo(170, 134, 204, 102);
+  decCtx.moveTo(129, 128);
+  decCtx.lineTo(94, 68);
+  decCtx.moveTo(130, 120);
+  decCtx.lineTo(166, 66);
+  decCtx.stroke();
+  for (let i = 0; i < 165; i++) {
+    const a = hash2D(i, 2.1) * Math.PI * 2;
+    const rad = Math.pow(hash2D(i, 4.7), 0.65) * 96;
+    const lx = 128 + Math.cos(a) * rad;
+    const ly = 114 + Math.sin(a) * rad * 0.82;
+    const sun = 0.44 + (1 - ly / 225) * 0.48 + hash2D(i, 6.1) * 0.14;
+    const lr = 7 + hash2D(i, 7.9) * 8;
+    const lw = 4.5 + hash2D(i, 8.3) * 4.5;
+    const rot = a + (hash2D(i, 3.3) - 0.5) * 1.4;
+    decCtx.save();
+    decCtx.translate(lx, ly);
+    decCtx.rotate(rot);
+    decCtx.fillStyle = `rgb(${Math.min(255, Math.round(52 * sun))},${Math.min(255, Math.round(92 * sun))},${Math.min(255, Math.round(38 * sun))})`;
+    decCtx.beginPath();
+    decCtx.ellipse(0, 0, lr, lw, 0, 0, Math.PI * 2);
+    decCtx.fill();
+    decCtx.restore();
+  }
+  decCtx.restore();
+  const deciduousLeafMap = reg(
+    configureTexture(new THREE.CanvasTexture(decC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
+  );
+
+  const [bshC, bshCtx] = makeCanvas(256, 256);
+  bshCtx.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 140; i++) {
+    const a = hash2D(i, 9.2) * Math.PI * 2;
+    const rad = Math.pow(hash2D(i, 5.4), 0.68) * 94;
+    const bx = 128 + Math.cos(a) * rad;
+    const by = 148 + Math.sin(a) * rad * 0.72;
+    if (by > 246) continue;
+    const sun = 0.42 + (1 - (by - 40) / 210) * 0.50;
+    const sz = 7 + hash2D(i, 1.7) * 9;
+    bshCtx.fillStyle = `rgb(${Math.round(48 * sun + (i % 7))},${Math.round(88 * sun + (i % 12))},${Math.round(34 * sun)})`;
+    bshCtx.beginPath();
+    bshCtx.ellipse(bx, by, sz, sz * 0.68, a, 0, Math.PI * 2);
+    bshCtx.fill();
+  }
+  const bushFoliageMap = reg(
+    configureTexture(new THREE.CanvasTexture(bshC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
   // 13d. Rich Natural Sakura Blossom Spray Card (muted organic petals + dark twigs)
@@ -1393,24 +1617,24 @@ export function createProceduralTextures(
     configureTexture(new THREE.CanvasTexture(sk2C), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 13e. Roadside Japanese Wild Grass / Susuki Plumes & Fern Tuft Card (alpha-cutout)
-  const [grC, grCtx] = makeCanvas(128, 128);
-  grCtx.clearRect(0, 0, 128, 128);
-  for (let i = 0; i < 28; i++) {
-    const bx = 22 + hash2D(i, 1.4) * 84;
-    const lean = (bx - 64) * 0.72 + (hash2D(i, 2.8) - 0.5) * 32;
-    const h = 44 + hash2D(i, 3.9) * 72;
-    const g = grCtx.createLinearGradient(bx, 128, bx + lean, 128 - h);
-    const isDry = i % 5 === 0;
-    g.addColorStop(0, '#2a331c');
-    g.addColorStop(0.55, isDry ? '#6f6b48' : '#43582a');
-    g.addColorStop(1, isDry ? '#a39972' : '#657a3c');
+  // 13e. Roadside Japanese Wild Grass / Susuki Plumes Card (crisp 256px alpha-cutout)
+  const [grC, grCtx] = makeCanvas(256, 256);
+  grCtx.clearRect(0, 0, 256, 256);
+  for (let i = 0; i < 42; i++) {
+    const bx = 36 + hash2D(i, 1.4) * 184;
+    const lean = (bx - 128) * 0.74 + (hash2D(i, 2.8) - 0.5) * 56;
+    const h = 88 + hash2D(i, 3.9) * 144;
+    const g = grCtx.createLinearGradient(bx, 256, bx + lean, 256 - h);
+    const isDry = i % 4 === 0;
+    g.addColorStop(0, '#242c17');
+    g.addColorStop(0.55, isDry ? '#756e4b' : '#405626');
+    g.addColorStop(1, isDry ? '#ada27a' : '#647b3a');
     grCtx.strokeStyle = g;
-    grCtx.lineWidth = 3.2 + hash2D(i, 4.1) * 2.2;
+    grCtx.lineWidth = 4.5 + hash2D(i, 4.1) * 3.0;
     grCtx.lineCap = 'round';
     grCtx.beginPath();
-    grCtx.moveTo(bx, 128);
-    grCtx.quadraticCurveTo(bx + lean * 0.35, 128 - h * 0.55, bx + lean, 128 - h);
+    grCtx.moveTo(bx, 256);
+    grCtx.quadraticCurveTo(bx + lean * 0.35, 256 - h * 0.55, bx + lean, 256 - h);
     grCtx.stroke();
   }
   const grassTuftMap = reg(
@@ -1431,23 +1655,22 @@ export function createProceduralTextures(
   }
   const waterRippleMap = reg(configureTexture(new THREE.CanvasTexture(wrC), aniso, true, 6, 10));
 
-  // 13g. Detailed Radiating Pine Needle Fan Tuft (matches attached pine branch photo 3!)
+  // 13g. Detailed Radiating Pine Needle Fan Tuft
   const [pnfC, pnfCtx] = makeCanvas(256, 256);
   pnfCtx.clearRect(0, 0, 256, 256);
-  for (let cluster = 0; cluster < 4; cluster++) {
-    const cx = cluster === 0 ? 128 : 68 + cluster * 40;
-    const cy = cluster === 0 ? 118 : 138 + (cluster % 2) * 18;
-    // Small woody cone/bud center
-    pnfCtx.fillStyle = '#4a3222';
+  for (let cluster = 0; cluster < 5; cluster++) {
+    const cx = cluster === 0 ? 128 : 64 + cluster * 32;
+    const cy = cluster === 0 ? 116 : 132 + (cluster % 2) * 22;
+    pnfCtx.fillStyle = '#3f2a1c';
     pnfCtx.beginPath();
-    pnfCtx.arc(cx, cy, 8, 0, Math.PI * 2);
+    pnfCtx.arc(cx, cy, 7.5, 0, Math.PI * 2);
     pnfCtx.fill();
-    for (let i = 0; i < 64; i++) {
-      const a = (i / 64) * Math.PI * 2 + (hash2D(i, cluster + 2) - 0.5) * 0.14;
-      const len = 46 + hash2D(i * 3 + cluster, 4.1) * 44;
-      const sun = 0.62 + (i % 7) * 0.08;
-      pnfCtx.strokeStyle = `rgb(${Math.round(58 * sun)},${Math.round(92 * sun)},${Math.round(38 * sun)})`;
-      pnfCtx.lineWidth = 2.0;
+    for (let i = 0; i < 72; i++) {
+      const a = (i / 72) * Math.PI * 2 + (hash2D(i, cluster + 2) - 0.5) * 0.16;
+      const len = 42 + hash2D(i * 3 + cluster, 4.1) * 44;
+      const sun = 0.55 + (i % 8) * 0.08;
+      pnfCtx.strokeStyle = `rgb(${Math.round(52 * sun)},${Math.round(86 * sun)},${Math.round(35 * sun)})`;
+      pnfCtx.lineWidth = 1.9;
       pnfCtx.beginPath();
       pnfCtx.moveTo(cx, cy);
       pnfCtx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
@@ -1458,27 +1681,27 @@ export function createProceduralTextures(
     configureTexture(new THREE.CanvasTexture(pnfC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 13h. Lush Pinnate Forest Fern Frond (matches attached rocky fern photo 5!)
+  // 13h. Lush Pinnate Forest Fern Frond
   const [fnC, fnCtx] = makeCanvas(256, 256);
   fnCtx.clearRect(0, 0, 256, 256);
-  fnCtx.strokeStyle = '#334d1d';
+  fnCtx.strokeStyle = '#2d4418';
   fnCtx.lineWidth = 5;
   fnCtx.beginPath();
   fnCtx.moveTo(128, 252);
   fnCtx.quadraticCurveTo(124, 130, 128, 12);
   fnCtx.stroke();
-  for (let i = 0; i < 18; i++) {
-    const t = i / 17;
-    const py = 236 - t * 212;
+  for (let i = 0; i < 20; i++) {
+    const t = i / 19;
+    const py = 236 - t * 214;
     const reach = Math.sin(Math.pow(t, 0.72) * Math.PI) * 96 + 10;
     for (const side of [-1, 1]) {
-      const shade = 0.58 + t * 0.42;
-      fnCtx.fillStyle = `rgb(${Math.round(62 * shade)},${Math.round(108 * shade)},${Math.round(34 * shade)})`;
+      const shade = 0.54 + t * 0.44;
+      fnCtx.fillStyle = `rgb(${Math.round(58 * shade)},${Math.round(104 * shade)},${Math.round(32 * shade)})`;
       fnCtx.save();
       fnCtx.translate(128, py);
       fnCtx.rotate(side * (-0.28 + t * 0.14));
       fnCtx.beginPath();
-      fnCtx.ellipse(side * reach * 0.5, 0, reach * 0.54, 6.2 * (1 - t * 0.45), 0, 0, Math.PI * 2);
+      fnCtx.ellipse(side * reach * 0.5, 0, reach * 0.54, 5.8 * (1 - t * 0.45), 0, 0, Math.PI * 2);
       fnCtx.fill();
       fnCtx.restore();
     }
@@ -1590,12 +1813,18 @@ export function createProceduralTextures(
     signRouteBadge,
     rockMap,
     rockNormal,
+    rockRoughness,
     groundDetailMap,
     groundDetailNormal,
+    groundDetailRoughness,
+    soilMap,
+    soilNormal,
     barkMap,
     barkNormal,
     cedarBoughMap,
     pineNeedleFanMap,
+    deciduousLeafMap,
+    bushFoliageMap,
     sakuraBlossomMap,
     grassTuftMap,
     fernFrondMap,

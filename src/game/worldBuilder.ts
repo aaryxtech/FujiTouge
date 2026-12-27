@@ -469,30 +469,143 @@ export function buildFujiWorld(
   roadMesh.receiveShadow = true;
   group.add(roadMesh);
 
+  // Shared World-Space Multi-Biome Terrain Splatting Shader (grass, volcanic soil, fractured basalt cliffs — zero UV stretching!)
+  const applyTerrainWorldSplat = (
+    mat: THREE.MeshStandardMaterial,
+    key: string,
+    opts: { soilBias?: number; rockSlopeStart?: number; rockSlopeEnd?: number; scale?: number } = {},
+  ) => {
+    const soilBias = opts.soilBias ?? 0.0;
+    const rockSlopeStart = opts.rockSlopeStart ?? 0.16;
+    const rockSlopeEnd = opts.rockSlopeEnd ?? 0.42;
+    const texScale = opts.scale ?? 0.048;
+    mat.customProgramCacheKey = () => key;
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uGrassMap = { value: textures.groundDetailMap };
+      shader.uniforms.uSoilMap = { value: textures.soilMap };
+      shader.uniforms.uRockMap = { value: textures.rockMap };
+      shader.uniforms.uSoilBias = { value: soilBias };
+      shader.uniforms.uRockSlopeStart = { value: rockSlopeStart };
+      shader.uniforms.uRockSlopeEnd = { value: rockSlopeEnd };
+      shader.uniforms.uTexScale = { value: texScale };
+
+      shader.vertexShader = shader.vertexShader
+        .replace(
+          '#include <common>',
+          /* glsl */ `
+          #include <common>
+          varying vec3 vWbWorldPos;
+          varying vec3 vWbWorldNorm;
+          `,
+        )
+        .replace(
+          '#include <begin_vertex>',
+          /* glsl */ `
+          #include <begin_vertex>
+          vec4 wbWp = modelMatrix * vec4(transformed, 1.0);
+          vWbWorldPos = wbWp.xyz;
+          vWbWorldNorm = normalize(mat3(modelMatrix) * objectNormal);
+          `,
+        );
+
+      shader.fragmentShader = shader.fragmentShader
+        .replace(
+          '#include <common>',
+          /* glsl */ `
+          #include <common>
+          uniform sampler2D uGrassMap;
+          uniform sampler2D uSoilMap;
+          uniform sampler2D uRockMap;
+          uniform float uSoilBias;
+          uniform float uRockSlopeStart;
+          uniform float uRockSlopeEnd;
+          uniform float uTexScale;
+          varying vec3 vWbWorldPos;
+          varying vec3 vWbWorldNorm;
+
+          float wbHash(vec2 p) {
+            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          }
+          float wbNoise(vec2 p) {
+            vec2 i = floor(p);
+            vec2 f = fract(p);
+            vec2 u = f * f * (3.0 - 2.0 * f);
+            return mix(
+              mix(wbHash(i), wbHash(i + vec2(1.0, 0.0)), u.x),
+              mix(wbHash(i + vec2(0.0, 1.0)), wbHash(i + vec2(1.0, 1.0)), u.x),
+              u.y
+            );
+          }
+          `,
+        )
+        .replace(
+          '#include <map_fragment>',
+          /* glsl */ `
+          // Dual-scale rotated world-space UVs eliminate repetitive tiling at every distance
+          vec2 uvNear = vWbWorldPos.xz * uTexScale;
+          vec2 uvMacro = mat2(0.8, -0.6, 0.6, 0.8) * (vWbWorldPos.xz * (uTexScale * 0.27));
+          vec3 grassNear = texture2D(uGrassMap, uvNear).rgb;
+          vec3 grassMacro = texture2D(uGrassMap, uvMacro).rgb;
+          vec3 grassCol = mix(grassNear, grassMacro, 0.42);
+
+          vec3 soilNear = texture2D(uSoilMap, uvNear * 1.15).rgb;
+          vec3 soilMacro = texture2D(uSoilMap, uvMacro * 1.25).rgb;
+          vec3 soilCol = mix(soilNear, soilMacro, 0.40);
+
+          // Triplanar-friendly rock projection using dominant steep wall axis + top XZ so cliffs never stretch!
+          vec3 wn = abs(normalize(vWbWorldNorm));
+          vec2 uvRockX = vWbWorldPos.zy * (uTexScale * 0.55);
+          vec2 uvRockZ = vWbWorldPos.xy * (uTexScale * 0.55);
+          vec2 uvRockY = vWbWorldPos.xz * (uTexScale * 0.45);
+          vec3 wBlend = pow(wn, vec3(3.0));
+          wBlend /= max(wBlend.x + wBlend.y + wBlend.z, 0.0001);
+          vec3 rockCol =
+            texture2D(uRockMap, uvRockX).rgb * wBlend.x +
+            texture2D(uRockMap, uvRockY).rgb * wBlend.y +
+            texture2D(uRockMap, uvRockZ).rgb * wBlend.z;
+
+          float slope = 1.0 - clamp(vWbWorldNorm.y, 0.0, 1.0);
+          float patchN = wbNoise(vWbWorldPos.xz * 0.032) * 0.65 + wbNoise(vWbWorldPos.xz * 0.11) * 0.35;
+          float soilMask = clamp(uSoilBias + smoothstep(0.08, 0.24, slope) * 0.65 + (patchN - 0.52) * 0.45, 0.0, 0.85);
+          float rockMask = smoothstep(uRockSlopeStart, uRockSlopeEnd, slope + (patchN - 0.5) * 0.08);
+          // High alpine volcanic rock exposure above 58m
+          float alpineMask = smoothstep(52.0, 105.0, vWbWorldPos.y) * 0.58;
+          rockMask = clamp(max(rockMask, alpineMask * (0.45 + 0.55 * patchN)), 0.0, 1.0);
+
+          vec3 splatCol = mix(grassCol, soilCol, soilMask);
+          splatCol = mix(splatCol, rockCol * 1.18, rockMask);
+          diffuseColor.rgb *= splatCol * 1.95;
+          `,
+        );
+    };
+  };
+
   // Textured natural soil-and-gravel shoulder embankment blending road smoothly into hillsides
   const bedPositions: number[] = [];
   const bedUVs: number[] = [];
   const bedColors: number[] = [];
   const bedIndices: number[] = [];
   const bedHalfW = halfRoadWidth + shoulderW + 1.6;
-  const vergeW = bedHalfW + 10.5;
+  const vergeW = bedHalfW + 12.5;
   for (let i = 0; i <= SAMPLE_COUNT; i++) {
     const s = trackSamples[i % SAMPLE_COUNT];
     const b = Math.sin(s.bank) * halfRoadWidth;
     const vU = (i / SAMPLE_COUNT) * 65;
+    const edgeWaveL = (fbm(s.x * 0.03 + 1.2, s.z * 0.03 - 0.8, 2) - 0.5) * 2.4;
+    const edgeWaveR = (fbm(s.x * 0.03 - 2.1, s.z * 0.03 + 1.7, 2) - 0.5) * 2.4;
     bedPositions.push(
       s.x - s.rx * bedHalfW, s.y - 0.16 - b, s.z - s.rz * bedHalfW,
       s.x + s.rx * bedHalfW, s.y - 0.16 + b, s.z + s.rz * bedHalfW,
-      s.x - s.rx * vergeW, s.y - 4.4, s.z - s.rz * vergeW,
-      s.x + s.rx * vergeW, s.y - 4.4, s.z + s.rz * vergeW,
+      s.x - s.rx * (vergeW + edgeWaveL), s.y - 4.8, s.z - s.rz * (vergeW + edgeWaveL),
+      s.x + s.rx * (vergeW + edgeWaveR), s.y - 4.8, s.z + s.rz * (vergeW + edgeWaveR),
     );
     bedUVs.push(0, vU, 1, vU, -0.9, vU, 1.9, vU);
-    // Natural gravel shoulders -> mossy earthy green-brown slopes
+    // Natural gravel shoulders -> rich organic roadside green-earth slopes
     bedColors.push(
-      0.30, 0.30, 0.27,
-      0.30, 0.30, 0.27,
-      0.17, 0.22, 0.12,
-      0.17, 0.22, 0.12,
+      0.34, 0.32, 0.28,
+      0.34, 0.32, 0.28,
+      0.20, 0.25, 0.14,
+      0.20, 0.25, 0.14,
     );
     if (i < SAMPLE_COUNT) {
       const o = i * 4;
@@ -513,13 +626,15 @@ export function buildFujiWorld(
       vertexColors: true,
       map: textures.groundDetailMap,
       normalMap: textures.groundDetailNormal,
-      normalScale: new THREE.Vector2(1.05, 1.05),
-      roughness: 1.0,
+      normalScale: new THREE.Vector2(1.15, 1.15),
+      roughnessMap: textures.groundDetailRoughness,
+      roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.02,
       side: THREE.DoubleSide,
     }),
   );
+  applyTerrainWorldSplat(bedMat, 'bed-splat-v1', { soilBias: 0.38, rockSlopeStart: 0.22, rockSlopeEnd: 0.48, scale: 0.065 });
   const bedMesh = new THREE.Mesh(bedGeo, bedMat);
   bedMesh.receiveShadow = true;
   group.add(bedMesh);
@@ -702,9 +817,9 @@ export function buildFujiWorld(
     return h;
   };
 
-  // === 4. High-Detail Inner Valley Terrain (Slope + Elevation + AO Biome Shading) ===
+  // === 4. High-Detail Inner Valley Terrain (Multi-Biome Splatting + AO + Sharp Relief) ===
   const terrainSize = 2600;
-  const terrainSegs = isSoftwareGl ? 120 : 168;
+  const terrainSegs = isSoftwareGl ? 128 : 224;
   const terrainZOffset = -60;
   const terrainHalf = terrainSize * 0.5;
   const terrainCell = terrainSize / terrainSegs;
@@ -751,7 +866,6 @@ export function buildFujiWorld(
     const ia = tIdxAttr.getX(k);
     const ib = tIdxAttr.getX(k + 1);
     const ic = tIdxAttr.getX(k + 2);
-    // Fast skip using cached vertex distances (eliminates ~98% of triangle checks!)
     if (vMinD[ia] > nearThresh && vMinD[ib] > nearThresh && vMinD[ic] > nearThresh) continue;
     const ax = tPos.getX(ia), az = tPos.getZ(ia);
     const bx = tPos.getX(ib), bz = tPos.getZ(ib);
@@ -801,7 +915,6 @@ export function buildFujiWorld(
     const yb = tPos.getY(ib);
     const yc = tPos.getY(ic);
     const yd = tPos.getY(id);
-    // Matches Three.js PlaneGeometry quad winding: (a, b, d) for u+v<=1, (b, c, d) for u+v>1
     if (u + v <= 1) {
       return ya + (yd - ya) * u + (yb - ya) * v;
     }
@@ -832,48 +945,46 @@ export function buildFujiWorld(
     const slope = 1 - ny;
 
     const patch = fbm(vx * 0.0085 + 2.4, vz * 0.0085 - 1.1, 3);
-    const n = hash2(vx * 0.13, vz * 0.13) * 0.045 - 0.0225;
+    const dryM = smoothstep(0.42, 0.78, fbm(vx * 0.015 - 3.1, vz * 0.015 + 2.2, 2));
+    const n = hash2(vx * 0.13, vz * 0.13) * 0.04 - 0.02;
 
-    // Cinematic natural Japanese alpine vegetation palette (restrained saturation, crisp variation)
     if (vy < -0.6) {
-      tmpColor.setRGB(0.21 + n, 0.21 + n, 0.19 + n); // dark wet volcanic pebble shore
-    } else if (vy < 18) {
-      const grassMix = smoothstep(0.30, 0.72, patch);
+      tmpColor.setRGB(0.23 + n, 0.22 + n, 0.20 + n); // dark volcanic gravel lakeshore
+    } else if (vy < 20) {
+      const grassMix = smoothstep(0.28, 0.72, patch);
+      let cr = THREE.MathUtils.lerp(0.15, 0.23, grassMix) + dryM * 0.05 + n;
+      let cg = THREE.MathUtils.lerp(0.22, 0.27, grassMix) + dryM * 0.01 + n;
+      let cb = THREE.MathUtils.lerp(0.10, 0.13, grassMix) - dryM * 0.01 + n;
+      tmpColor.setRGB(cr, cg, cb);
+    } else if (vy < 64) {
+      const t = (vy - 20) / 44;
       tmpColor.setRGB(
-        THREE.MathUtils.lerp(0.14, 0.22, grassMix) + n,
-        THREE.MathUtils.lerp(0.21, 0.26, grassMix) + n,
-        THREE.MathUtils.lerp(0.10, 0.13, grassMix) + n,
-      );
-    } else if (vy < 62) {
-      const t = (vy - 18) / 44;
-      tmpColor.setRGB(
-        THREE.MathUtils.lerp(0.14, 0.22, t) + n,
-        THREE.MathUtils.lerp(0.20, 0.22, t) + n,
-        THREE.MathUtils.lerp(0.11, 0.18, t) + n,
+        THREE.MathUtils.lerp(0.16, 0.26, t) + n,
+        THREE.MathUtils.lerp(0.22, 0.26, t) + n,
+        THREE.MathUtils.lerp(0.11, 0.21, t) + n,
       );
     } else {
-      const t = Math.min(1, (vy - 62) / 58);
+      const t = Math.min(1, (vy - 64) / 56);
       tmpColor.setRGB(
-        THREE.MathUtils.lerp(0.22, 0.50, t) + n,
-        THREE.MathUtils.lerp(0.22, 0.53, t) + n,
-        THREE.MathUtils.lerp(0.20, 0.60, t) + n,
+        THREE.MathUtils.lerp(0.26, 0.44, t) + n,
+        THREE.MathUtils.lerp(0.26, 0.45, t) + n,
+        THREE.MathUtils.lerp(0.23, 0.47, t) + n,
       );
     }
 
-    // Steep slope reveals warm volcanic soil mixed with weathered basalt rock
-    const rockBlend = smoothstep(0.14, 0.36, slope);
+    // Steep slope reveals basalt & volcanic soil neutral tones (so world-space rock texture shines cleanly)
+    const rockBlend = smoothstep(0.15, 0.38, slope);
     if (rockBlend > 0.001) {
       const soilPatch = smoothstep(0.35, 0.72, patch);
-      const rr = THREE.MathUtils.lerp(0.22, 0.28, soilPatch) + n;
-      const rg = THREE.MathUtils.lerp(0.22, 0.20, soilPatch) + n;
-      const rb = THREE.MathUtils.lerp(0.20, 0.16, soilPatch) + n;
+      const rr = THREE.MathUtils.lerp(0.27, 0.32, soilPatch) + n;
+      const rg = THREE.MathUtils.lerp(0.26, 0.27, soilPatch) + n;
+      const rb = THREE.MathUtils.lerp(0.25, 0.24, soilPatch) + n;
       tmpColor.r = THREE.MathUtils.lerp(tmpColor.r, rr, rockBlend);
       tmpColor.g = THREE.MathUtils.lerp(tmpColor.g, rg, rockBlend);
       tmpColor.b = THREE.MathUtils.lerp(tmpColor.b, rb, rockBlend);
     }
 
-    // Grounded valley ambient occlusion darkening in low creases and steeper faces
-    const ao = THREE.MathUtils.clamp(0.68 + (vy + 4) * 0.008 + ny * 0.26, 0.62, 0.99);
+    const ao = THREE.MathUtils.clamp(0.70 + (vy + 4) * 0.007 + ny * 0.24, 0.64, 0.99);
     tColors[i * 3] = THREE.MathUtils.clamp(tmpColor.r * ao, 0, 1);
     tColors[i * 3 + 1] = THREE.MathUtils.clamp(tmpColor.g * ao, 0, 1);
     tColors[i * 3 + 2] = THREE.MathUtils.clamp(tmpColor.b * ao, 0, 1);
@@ -885,31 +996,32 @@ export function buildFujiWorld(
       vertexColors: true,
       map: textures.groundDetailMap,
       normalMap: textures.groundDetailNormal,
-      normalScale: new THREE.Vector2(1.08, 1.08),
-      roughness: 1.0,
+      normalScale: new THREE.Vector2(1.22, 1.22),
+      roughnessMap: textures.groundDetailRoughness,
+      roughness: 0.95,
       metalness: 0.0,
       envMapIntensity: 0.02,
     }),
   );
+  applyTerrainWorldSplat(terrainMat, 'terrain-splat-v1', { soilBias: 0.08, rockSlopeStart: 0.16, rockSlopeEnd: 0.40, scale: 0.048 });
   const terrainMesh = new THREE.Mesh(tGeo, terrainMat);
   terrainMesh.receiveShadow = true;
   group.add(terrainMesh);
 
-  // === 4b. Multi-Layered 360° Distant Mountain Range Ring (creates sweeping AAA horizon!) ===
-  // Includes the iconic blue-slate rolling foothill ridges flanking Mount Fuji left & right in the photo!
-  const ringSegsAng = isSoftwareGl ? 108 : 168;
-  const ringSegsRad = 22;
-  const ringInner = 860;
-  const ringOuter = 2950;
+  // === 4b. High-Resolution Multi-Layered 360° Distant Mountain Ranges (craggy ridges, valleys & alpine horizons) ===
+  const ringSegsAng = isSoftwareGl ? 128 : 220;
+  const ringSegsRad = isSoftwareGl ? 22 : 36;
+  const ringInner = 840;
+  const ringOuter = 2980;
   const rVerts: number[] = [];
   const rUvs: number[] = [];
   const rColors: number[] = [];
   const rIndices: number[] = [];
 
   for (let ir = 0; ir <= ringSegsRad; ir++) {
-    const t = ir / ringSegsRad; // 0 inner edge -> 1 outer horizon peaks
-    const rad = THREE.MathUtils.lerp(ringInner, ringOuter, Math.pow(t, 1.15));
-    const envelope = Math.sin(Math.pow(t, 0.72) * Math.PI); // rises into ridges, tapers back down
+    const t = ir / ringSegsRad;
+    const rad = THREE.MathUtils.lerp(ringInner, ringOuter, Math.pow(t, 1.18));
+    const envelope = Math.sin(Math.pow(t, 0.72) * Math.PI);
 
     for (let ia = 0; ia <= ringSegsAng; ia++) {
       const u = ia / ringSegsAng;
@@ -917,39 +1029,45 @@ export function buildFujiWorld(
       const x = Math.cos(ang) * rad - 25;
       const z = Math.sin(ang) * rad - 260;
 
-      // Multi-layered ridge noise
-      const ridge1 = ridgedFBM(x * 0.0012 + 5.2, z * 0.0012 - 3.1, 5);
-      const ridge2 = ridgedFBM(x * 0.0028 - 1.7, z * 0.0028 + 2.4, 4);
-      let h = -18 + envelope * (ridge1 * 235 + ridge2 * 65);
+      // Domain-warped multi-octave ridgeline + erosion gullies + valley saddles
+      const wx = x + (fbm(x * 0.0011 + 1.3, z * 0.0011 - 2.2, 3) - 0.5) * 190;
+      const wz = z + (fbm(x * 0.0011 - 2.7, z * 0.0011 + 1.6, 3) - 0.5) * 190;
+      const ridge1 = ridgedFBM(wx * 0.00115 + 5.2, wz * 0.00115 - 3.1, 5);
+      const ridge2 = ridgedFBM(wx * 0.0029 - 1.7, wz * 0.0029 + 2.4, 4);
+      const gully = ridgedFBM(wx * 0.0072 + 0.9, wz * 0.0072 - 1.4, 3);
+      let h = -20 + envelope * (ridge1 * 245 + ridge2 * 76 + (gully - 0.5) * 26);
 
-      // Keep the direct Mount Fuji center vista cleanly lower so Fuji rises majestically ABOVE flanking foothills!
+      // Keep Mount Fuji sightline majestically framed by Misaka & Tanzawa foothill ridges
       const dxFuji = Math.abs(x + 40);
       const isNorth = z < -420;
       if (isNorth) {
-        // Sweeping low foothills flanking Fuji left (west) & right (east) matching attached photo!
         const fujiMask = 1 - smoothstep(180, 920, dxFuji);
         const sideRidges = smoothstep(520, 1450, dxFuji);
-        const baseRidge = 28 + ridge1 * 120 + ridge2 * 38;
-        h = -18 + envelope * THREE.MathUtils.lerp(baseRidge, 42 + ridge2 * 52, fujiMask);
-        // Slightly taller dramatic Tanzawa/Misaka layered range off to the right (east) just like photo
+        const baseRidge = 30 + ridge1 * 126 + ridge2 * 44 + (gully - 0.5) * 18;
+        h = -20 + envelope * THREE.MathUtils.lerp(baseRidge, 40 + ridge2 * 56, fujiMask);
         if (x > 250) {
-          h += sideRidges * envelope * (36 + ridge1 * 48);
+          h += sideRidges * envelope * (42 + ridge1 * 54);
         }
-        // Subtle distant high snow dusting on far right peaks
       }
 
       rVerts.push(x, h, z);
-      rUvs.push(u * 16, t * 5);
+      rUvs.push(u * 20, t * 6);
 
-      // Authentic atmospheric indigo-slate mountain range coloring (restrained saturation)
-      const distFactor = smoothstep(0.1, 0.9, t);
-      const highDust = smoothstep(145, 225, h) * 0.36;
-      let cr = THREE.MathUtils.lerp(0.17, 0.30, distFactor);
-      let cg = THREE.MathUtils.lerp(0.21, 0.35, distFactor);
-      let cb = THREE.MathUtils.lerp(0.22, 0.48, distFactor);
-      cr = THREE.MathUtils.lerp(cr, 0.66, highDust);
-      cg = THREE.MathUtils.lerp(cg, 0.70, highDust);
-      cb = THREE.MathUtils.lerp(cb, 0.78, highDust);
+      // Natural forested foothill green -> exposed craggy basalt -> atmospheric alpine slate & high snow dust
+      const distFactor = smoothstep(0.08, 0.92, t);
+      const forestMask = 1 - smoothstep(46, 125, h);
+      const highDust = smoothstep(155, 245, h) * 0.42;
+      let cr = THREE.MathUtils.lerp(0.22, 0.34, distFactor);
+      let cg = THREE.MathUtils.lerp(0.25, 0.38, distFactor);
+      let cb = THREE.MathUtils.lerp(0.24, 0.47, distFactor);
+      // Lower slopes carry deep cedar-forest tones
+      cr = THREE.MathUtils.lerp(cr, 0.14, forestMask * 0.72);
+      cg = THREE.MathUtils.lerp(cg, 0.21, forestMask * 0.72);
+      cb = THREE.MathUtils.lerp(cb, 0.14, forestMask * 0.72);
+      // Subtle high ridge frost/snow dusting on distant tallest alps
+      cr = THREE.MathUtils.lerp(cr, 0.68, highDust);
+      cg = THREE.MathUtils.lerp(cg, 0.72, highDust);
+      cb = THREE.MathUtils.lerp(cb, 0.79, highDust);
       rColors.push(cr, cg, cb);
     }
   }
@@ -976,115 +1094,153 @@ export function buildFujiWorld(
       vertexColors: true,
       map: textures.rockMap,
       normalMap: textures.rockNormal,
-      normalScale: new THREE.Vector2(1.25, 1.25),
-      roughness: 1.0,
+      normalScale: new THREE.Vector2(1.45, 1.45),
+      roughnessMap: textures.rockRoughness,
+      roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.01,
     }),
   );
+  applyTerrainWorldSplat(outerMat, 'outer-mountain-splat-v1', { soilBias: 0.12, rockSlopeStart: 0.12, rockSlopeEnd: 0.30, scale: 0.022 });
   const outerMountains = new THREE.Mesh(outerGeo, outerMat);
   group.add(outerMountains);
 
-  // === 5. Authentic Photorealistic 3D Mount Fuji Stratovolcano (Instant 512x256 pass -> progressive 2048x1024!) ===
+  // === 5. Photorealistic Remodeled Mount Fuji Stratovolcano (3D Caldera Rim, Erosion Gullies & Natural Wind-Drifted Snow) ===
   const fillFujiRows = (
     data: Uint8ClampedArray,
-    bData: Uint8ClampedArray,
+    nData: Uint8ClampedArray,
+    rData: Uint8ClampedArray,
     w: number,
     h: number,
     cosArr: Float32Array,
     sinArr: Float32Array,
-    fwArr: Float32Array,
-    sa11Arr: Float32Array,
     yStart: number,
     yEnd: number,
   ) => {
     const hMinus = h - 1;
+    // Height grid row cache for crisp Sobel normal calculation across adjacent pixels
+    const rowH = new Float32Array(w);
+    const prevRowH = new Float32Array(w);
+
     for (let iy = yStart; iy < yEnd; iy++) {
-      const v = 1 - iy / hMinus;
-      const v072 = v * 0.72;
-      const v165 = v * 1.65;
-      const v34 = v * 3.4;
-      const v22 = v * 22.0;
-      const v38 = v * 38.0;
-      const v52 = v * 5.2;
-      const ribTop = 1 - smoothstep(0.89, 0.99, v);
+      const v = 1 - iy / hMinus; // 0 = base skirt, ~0.955 = crater rim, 1.0 = caldera bowl floor
+      const isCaldera = smoothstep(0.955, 0.995, v);
+      const ribTop = 1 - smoothstep(0.91, 0.97, v);
       const rowOff = iy * w;
 
       for (let ix = 0; ix < w; ix++) {
         const ca = cosArr[ix];
         const sa = sinArr[ix];
 
-        const g1 = ridgedFBM(ca * 6.4 + 1.4, sa * 6.4 + v072, 5);
-        const g2 = ridgedFBM(ca * 18.5 - 2.3, sa * 18.5 + v165, 4);
-        const g3 = ridgedFBM(ca * 42.0 + 4.1, sa * 42.0 + v34, 3);
-        const fine = valueNoise(ca * 64.0 + 7.1, sa * 64.0 + v22);
-        const treeTex = fbm(ca * 48.0 - 1.9, sa * 48.0 + v38, 3);
-        const gully = g1 * 0.48 + g2 * 0.30 + g3 * 0.15 + fine * 0.07;
+        // Domain-warped 3D cylindrical noise — zero periodic sin() stripes!
+        const warpX = (fbm(ca * 2.2 + 0.7, sa * 2.2 - 1.1 + v * 1.4, 3) - 0.5) * 0.42;
+        const warpY = (fbm(ca * 2.2 - 1.9, sa * 2.2 + 2.3 + v * 1.4, 3) - 0.5) * 0.42;
+        const wca = ca + warpX;
+        const wsa = sa + warpY;
 
-        const snowLine = 0.64 + fwArr[ix] + (0.50 - gully) * 0.24;
-        const snowMask = smoothstep(snowLine - 0.016, snowLine + 0.022, v);
+        // Multi-scale volcanic erosion gullies & sharp basalt ribs descending down slopes
+        const g1 = ridgedFBM(wca * 5.8 + 1.4, wsa * 5.8 + v * 0.65, 5);
+        const g2 = ridgedFBM(wca * 16.5 - 2.3, wsa * 16.5 + v * 1.45, 4);
+        const g3 = ridgedFBM(wca * 38.0 + 4.1, wsa * 38.0 + v * 3.1, 3);
+        const fine = valueNoise(ca * 58.0 + 7.1, sa * 58.0 + v * 20.0);
+        const canopyTex = fbm(ca * 44.0 - 1.9, sa * 44.0 + v * 34.0, 3);
+        const gully = g1 * 0.46 + g2 * 0.32 + g3 * 0.15 + fine * 0.07;
 
+        // Natural non-periodic snow-line modulation (wind-driven leeward bias + deep gully snow tongues)
+        const snowMacro = fbm(ca * 2.4 + 3.1, sa * 2.4 - 1.8, 3);
+        const snowMedium = fbm(wca * 7.2 - 0.6, wsa * 7.2 + 2.4, 3);
+        const windDrift = (ca * 0.035 - sa * 0.025); // gentle prevailing NW wind snow drift
+        // Convex ribs shed snow higher (~0.76); concave erosion gullies trap snow tongues lower (~0.56)
+        const gullyDepression = (0.50 - gully) * 0.28;
+        const snowLine = 0.64 + windDrift + (snowMacro - 0.5) * 0.13 + (snowMedium - 0.5) * 0.08 + gullyDepression;
+        const snowMask = smoothstep(snowLine - 0.022, snowLine + 0.028, v);
+
+        // Exposed sharp volcanic basalt ridges poking through upper snowpack
         const ribExposure =
-          smoothstep(0.58, 0.84, g2) *
-          smoothstep(0.52, 0.82, g1) *
+          smoothstep(0.56, 0.84, g2) *
+          smoothstep(0.50, 0.80, g1) *
           ribTop *
-          0.88;
-        const finalSnow = Math.max(0, snowMask * (1 - ribExposure * 0.86));
+          0.90;
+        const dustMask = smoothstep(snowLine - 0.08, snowLine + 0.01, v) * (1 - gully) * 0.38;
+        const finalSnow = Math.max(0, Math.min(1, snowMask * (1 - ribExposure * 0.84) + dustMask * (1 - snowMask)));
 
-        const rockWarm = valueNoise(ca * 11.0 + 3.0, sa * 11.0 + v52);
-        let r = 72 + gully * 32 + rockWarm * 14;
-        let g = 69 + gully * 29 + rockWarm * 12;
-        let b = 70 + gully * 26 + rockWarm * 10;
+        // Barren volcanic scoria & weathered basalt cone rock (charcoal, warm rust-ochre, grey ash)
+        const rockWarm = valueNoise(wca * 9.0 + 3.0, wsa * 9.0 + v * 4.8);
+        const scoria = fbm(wca * 14.0 - 2.0, wsa * 14.0 + v * 8.0, 2);
+        let r = 64 + gully * 30 + rockWarm * 18 + scoria * 14;
+        let g = 58 + gully * 26 + rockWarm * 13 + scoria * 10;
+        let b = 57 + gully * 24 + rockWarm * 10 + scoria * 9;
 
-        const forestTop = 0.46 + sa11Arr[ix] + (g1 - 0.5) * 0.08;
-        const forestMask = 1 - smoothstep(forestTop - 0.09, forestTop + 0.04, v);
-        r = r + (38 + treeTex * 22 + fine * 9 - r) * forestMask;
-        g = g + (54 + treeTex * 24 + fine * 10 - g) * forestMask;
-        b = b + (40 + treeTex * 16 + fine * 8 - b) * forestMask;
+        // Ragged organic treeline forest belt (Aokigahara / base conifer canopy breaking up into scoria!)
+        const forestEdge = 0.42 + (snowMacro - 0.5) * 0.09 + (g1 - 0.5) * 0.09 + (canopyTex - 0.5) * 0.04;
+        const forestMask = 1 - smoothstep(forestEdge - 0.10, forestEdge + 0.04, v);
+        r = r + (36 + canopyTex * 20 + fine * 8 - r) * forestMask;
+        g = g + (52 + canopyTex * 23 + fine * 9 - g) * forestMask;
+        b = b + (36 + canopyTex * 14 + fine * 7 - b) * forestMask;
 
-        const foothillMask = (1 - smoothstep(0.06, 0.22 + (treeTex - 0.5) * 0.06, v)) * 0.70;
-        r = r + (74 + treeTex * 24 - r) * foothillMask;
-        g = g + (68 + treeTex * 20 - g) * foothillMask;
-        b = b + (54 + treeTex * 14 - b) * foothillMask;
+        // Subtle dry alpine shrub / volcanic talus skirt right at base
+        const foothillMask = (1 - smoothstep(0.05, 0.20 + (canopyTex - 0.5) * 0.06, v)) * 0.55;
+        r = r + (66 + canopyTex * 22 - r) * foothillMask;
+        g = g + (62 + canopyTex * 19 - g) * foothillMask;
+        b = b + (48 + canopyTex * 13 - b) * foothillMask;
 
-        const shadowCrease = 1 - gully;
-        r = r + (236 - shadowCrease * 78 - r) * finalSnow;
-        g = g + (241 - shadowCrease * 64 - g) * finalSnow;
-        b = b + (248 - shadowCrease * 30 - b) * finalSnow;
+        // Natural snow lighting & cool blue crevice ambient occlusion (never flat bright white paint)
+        const creaseAO = 1 - gully;
+        const snowR = 232 - creaseAO * 64 - fine * 10;
+        const snowG = 237 - creaseAO * 52 - fine * 8;
+        const snowB = 244 - creaseAO * 24 - fine * 4;
+        r = r + (snowR - r) * finalSnow;
+        g = g + (snowG - g) * finalSnow;
+        b = b + (snowB - b) * finalSnow;
 
-        const creaseShade = 0.74 + gully * 0.34;
+        // Darken inner caldera bowl realistically as depth increases
+        const calderaShade = 1.0 - isCaldera * 0.42;
+        const creaseShade = (0.76 + gully * 0.32) * calderaShade;
+
         const idx = (rowOff + ix) << 2;
         data[idx] = Math.min(255, Math.max(0, r * creaseShade));
         data[idx + 1] = Math.min(255, Math.max(0, g * creaseShade));
         data[idx + 2] = Math.min(255, Math.max(0, b * creaseShade));
         data[idx + 3] = 255;
 
-        const bv = Math.min(255, Math.max(0, ((gully * 0.8 + treeTex * 0.2) * 255) | 0));
-        bData[idx] = bv;
-        bData[idx + 1] = bv;
-        bData[idx + 2] = bv;
-        bData[idx + 3] = 255;
+        // Roughness map: snow is matte-satiny (~202), scoria/rock & forest ultra-matte (~244)
+        const roughByte = Math.min(250, Math.max(185, (244 - finalSnow * 42 + creaseAO * 12) | 0));
+        rData[idx] = roughByte;
+        rData[idx + 1] = roughByte;
+        rData[idx + 2] = roughByte;
+        rData[idx + 3] = 255;
+
+        // Height value for real tangent-space normal generation
+        rowH[ix] = gully * 0.78 + canopyTex * forestMask * 0.22;
       }
+
+      // Compute clean normal vectors for row iy
+      if (iy === yStart) prevRowH.set(rowH);
+      for (let ix = 0; ix < w; ix++) {
+        const ixL = ix === 0 ? w - 1 : ix - 1;
+        const ixR = ix === w - 1 ? 0 : ix + 1;
+        const dX = (rowH[ixR] - rowH[ixL]) * 6.4;
+        const dY = (rowH[ix] - prevRowH[ix]) * 6.4;
+        const inv = 1 / Math.hypot(dX, dY, 1.0);
+        const idx = (rowOff + ix) << 2;
+        nData[idx] = Math.min(255, Math.max(0, ((-dX * inv) * 0.5 + 0.5) * 255)) | 0;
+        nData[idx + 1] = Math.min(255, Math.max(0, ((-dY * inv) * 0.5 + 0.5) * 255)) | 0;
+        nData[idx + 2] = Math.min(255, Math.max(0, ((inv) * 0.5 + 0.5) * 255)) | 0;
+        nData[idx + 3] = 255;
+      }
+      prevRowH.set(rowH);
     }
   };
 
   const makeFujiTrigTables = (w: number) => {
     const cosArr = new Float32Array(w);
     const sinArr = new Float32Array(w);
-    const fwArr = new Float32Array(w);
-    const sa11Arr = new Float32Array(w);
     for (let ix = 0; ix < w; ix++) {
       const ang = (ix / w) * Math.PI * 2;
       cosArr[ix] = Math.cos(ang);
       sinArr[ix] = Math.sin(ang);
-      fwArr[ix] =
-        Math.sin(ang * 7.0 + 0.3) * 0.048 +
-        Math.sin(ang * 14.0 - 0.9) * 0.038 +
-        Math.cos(ang * 23.0 + 2.1) * 0.026 +
-        Math.sin(ang * 37.0 - 1.4) * 0.014;
-      sa11Arr[ix] = Math.sin(ang * 11.0) * 0.032;
     }
-    return { cosArr, sinArr, fwArr, sa11Arr };
+    return { cosArr, sinArr };
   };
 
   const buildFujiTexturesAt = (w: number, h: number) => {
@@ -1092,16 +1248,23 @@ export function buildFujiWorld(
     cCol.width = w;
     cCol.height = h;
     const ctx = cCol.getContext('2d')!;
-    const cBump = document.createElement('canvas');
-    cBump.width = w;
-    cBump.height = h;
-    const bCtx = cBump.getContext('2d')!;
+    const cNorm = document.createElement('canvas');
+    cNorm.width = w;
+    cNorm.height = h;
+    const nCtx = cNorm.getContext('2d')!;
+    const cRough = document.createElement('canvas');
+    cRough.width = w;
+    cRough.height = h;
+    const rCtx = cRough.getContext('2d')!;
+
     const img = ctx.createImageData(w, h);
-    const bImg = bCtx.createImageData(w, h);
+    const nImg = nCtx.createImageData(w, h);
+    const rImg = rCtx.createImageData(w, h);
     const trig = makeFujiTrigTables(w);
-    fillFujiRows(img.data, bImg.data, w, h, trig.cosArr, trig.sinArr, trig.fwArr, trig.sa11Arr, 0, h);
+    fillFujiRows(img.data, nImg.data, rImg.data, w, h, trig.cosArr, trig.sinArr, 0, h);
     ctx.putImageData(img, 0, 0);
-    bCtx.putImageData(bImg, 0, 0);
+    nCtx.putImageData(nImg, 0, 0);
+    rCtx.putImageData(rImg, 0, 0);
 
     const colTex = new THREE.CanvasTexture(cCol);
     colTex.colorSpace = THREE.SRGBColorSpace;
@@ -1109,37 +1272,52 @@ export function buildFujiWorld(
     colTex.wrapT = THREE.ClampToEdgeWrapping;
     colTex.anisotropy = 8;
 
-    const bumpTex = new THREE.CanvasTexture(cBump);
-    bumpTex.wrapS = THREE.RepeatWrapping;
-    bumpTex.wrapT = THREE.ClampToEdgeWrapping;
-    bumpTex.anisotropy = 8;
+    const normTex = new THREE.CanvasTexture(cNorm);
+    normTex.wrapS = THREE.RepeatWrapping;
+    normTex.wrapT = THREE.ClampToEdgeWrapping;
+    normTex.anisotropy = 8;
 
-    disposables.push(colTex, bumpTex);
-    return { colTex, bumpTex };
+    const roughTex = new THREE.CanvasTexture(cRough);
+    roughTex.wrapS = THREE.RepeatWrapping;
+    roughTex.wrapT = THREE.ClampToEdgeWrapping;
+    roughTex.anisotropy = 8;
+
+    disposables.push(colTex, normTex, roughTex);
+    return { colTex, normTex, roughTex };
   };
 
-  // Instant first-frame Mount Fuji texture (~50ms); upgraded smoothly in background to full 2048×1024!
-  const { colTex: fujiMap, bumpTex: fujiBump } = buildFujiTexturesAt(512, 256);
+  // Instant first-frame Mount Fuji texture (~50ms); upgraded smoothly in background to full 1024×512/2048×1024!
+  const { colTex: fujiMap, normTex: fujiNorm, roughTex: fujiRough } = buildFujiTexturesAt(512, 256);
 
   const fujiPeakPos = new THREE.Vector3(-40, 481, -1420);
   const fujiGroup = new THREE.Group();
   fujiGroup.position.set(fujiPeakPos.x, -24, fujiPeakPos.z);
 
-  const fujiSegsR = isSoftwareGl ? 116 : 168;
-  const fujiSegsH = isSoftwareGl ? 68 : 100;
-  const craterR = 96;
-  const fujiRadius = 1240;
-  const fujiHeight = 505;
+  const fujiSegsR = isSoftwareGl ? 128 : 204;
+  const fujiSegsH = isSoftwareGl ? 76 : 124;
+  const craterR = 94;
+  const fujiRadius = 1260;
+  const fujiHeight = 508;
   const fujiGeo = regGeo(new THREE.BufferGeometry());
   const fVerts: number[] = [];
   const fUvs: number[] = [];
   const fIndices: number[] = [];
 
   for (let ih = 0; ih <= fujiSegsH; ih++) {
-    const t = ih / fujiSegsH;
-    // Authentic broad gentle concave skirt & unmistakable wide flat crater plateau!
-    const radiusBase = craterR + (fujiRadius - craterR) * Math.pow(1 - t, 1.54);
-    const yBase = t * fujiHeight;
+    const t = ih / fujiSegsH; // 0..0.955 exterior slope -> 0.955..1.000 sculpted 3D caldera bowl!
+    const slopeT = Math.min(1.0, t / 0.955);
+    const bowlT = t > 0.955 ? (t - 0.955) / 0.045 : 0;
+
+    // Authentic broad concave stratovolcano skirt flaring naturally into valley floor
+    const radiusBase =
+      t <= 0.955
+        ? craterR + (fujiRadius - craterR) * Math.pow(1 - slopeT, 1.58)
+        : THREE.MathUtils.lerp(craterR, 8, Math.pow(bowlT, 0.85));
+
+    const yBase =
+      t <= 0.955
+        ? slopeT * fujiHeight
+        : fujiHeight - Math.sin(bowlT * Math.PI * 0.5) * 34;
 
     for (let ir = 0; ir <= fujiSegsR; ir++) {
       const u = ir / fujiSegsR;
@@ -1147,28 +1325,32 @@ export function buildFujiWorld(
       const ca = Math.cos(ang);
       const sa = Math.sin(ang);
 
-      // Carved radial basalt erosion gullies in 3D silhouette
-      const g1 = ridgedFBM(ca * 6.4 + 1.4, sa * 6.4 + t * 0.72, 4);
-      const g2 = ridgedFBM(ca * 18.5 - 2.3, sa * 18.5 + t * 1.65, 3);
-      const disp = ((g1 - 0.5) * 44 + (g2 - 0.5) * 16) * Math.sin(t * Math.PI * 0.92);
+      // Subtle natural asymmetry + carved radial basalt gullies & ridges (matching Fuji texture!)
+      const asym = (fbm(ca * 1.4 + 0.8, sa * 1.4 - 0.5, 3) - 0.5) * 46 * (1 - slopeT * 0.72);
+      const g1 = ridgedFBM(ca * 5.8 + 1.4, sa * 5.8 + slopeT * 0.65, 4);
+      const g2 = ridgedFBM(ca * 16.5 - 2.3, sa * 16.5 + slopeT * 1.45, 3);
+      const disp = ((g1 - 0.5) * 46 + (g2 - 0.5) * 18) * Math.sin(slopeT * Math.PI * 0.92) * (1 - bowlT);
 
-      // Authentic Hoei flank bulge + subtle base sweep
+      // Authentic Hoei flank eruption ridge & subtle crater scar on SE shoulder
       const hoeiBulge =
-        Math.exp(-(((ang - 0.65) ** 2) * 8.5)) *
-        Math.exp(-(((t - 0.42) ** 2) * 22)) *
-        72;
+        Math.exp(-(((ang - 0.65) ** 2) * 8.0)) *
+        Math.exp(-(((slopeT - 0.42) ** 2) * 20)) *
+        76 *
+        (1 - bowlT);
 
-      const r = Math.max(craterR - 8, radiusBase + disp + hoeiBulge);
+      const r = t <= 0.955 ? Math.max(craterR - 6, radiusBase + asym + disp + hoeiBulge) : radiusBase;
       const x = ca * r;
       const z = sa * r;
 
-      // Wide flattened crater plateau with slight Kengamine notch on west rim
-      const craterNotch =
-        t > 0.88
-          ? smoothstep(0.88, 1.0, t) * (Math.cos(ang + 2.65) * 8.5 + Math.sin(ang * 4.0) * 3.8)
+      // Natural uneven Kengamine summit rim peaks & jagged crater edge
+      const rimNoise = fbm(ca * 3.2 + 1.1, sa * 3.2 - 0.7, 3) - 0.5;
+      const craterRim =
+        slopeT > 0.86
+          ? smoothstep(0.86, 1.0, slopeT) *
+            (Math.cos(ang + 2.65) * 9.5 + rimNoise * 14.0) *
+            (1 - bowlT * 0.82)
           : 0;
-      const flatCap = t > 0.95 ? -Math.pow((t - 0.95) / 0.05, 1.6) * 5.0 : 0;
-      const y = yBase + craterNotch + flatCap;
+      const y = yBase + craterRim;
 
       fVerts.push(x, y, z);
       fUvs.push(u, t);
@@ -1193,60 +1375,78 @@ export function buildFujiWorld(
   const snowCapMat = regMat(
     new THREE.MeshStandardMaterial({
       map: fujiMap,
-      bumpMap: fujiBump,
-      bumpScale: 9.2,
-      roughness: 1.0,
+      normalMap: fujiNorm,
+      normalScale: new THREE.Vector2(1.45, 1.45),
+      roughnessMap: fujiRough,
+      roughness: 0.96,
       metalness: 0.0,
-      envMapIntensity: 0.01,
-      emissive: new THREE.Color(0x0d172b),
-      emissiveIntensity: 0.02,
+      envMapIntensity: 0.03,
+      emissive: new THREE.Color(0x0b1526),
+      emissiveIntensity: 0.015,
     }),
   );
   const fujiMesh = new THREE.Mesh(fujiGeo, snowCapMat);
   fujiGroup.add(fujiMesh);
 
-  // Wide flattened crater plateau rim floor
-  const craterCap = new THREE.Mesh(
-    regGeo(new THREE.CircleGeometry(craterR - 2, 42)),
-    regMat(
-      new THREE.MeshStandardMaterial({
-        color: 0xd8e0ea,
-        roughness: 1.0,
-        metalness: 0.0,
-        envMapIntensity: 0.01,
-      }),
-    ),
-  );
-  craterCap.rotation.x = -Math.PI / 2;
-  craterCap.position.y = fujiHeight - 5.5;
-  fujiGroup.add(craterCap);
-
-  // Low rolling forested parasitic hills (Omuroyama-style mounds) flanking Fuji's base apron!
-  const paraHillMat = regMat(
-    new THREE.MeshStandardMaterial({
-      color: 0x3b4d38,
-      map: textures.groundDetailMap,
-      normalMap: textures.groundDetailNormal,
-      normalScale: new THREE.Vector2(0.8, 0.8),
-      roughness: 1.0,
-      metalness: 0.0,
-      envMapIntensity: 0.01,
-    }),
-  );
-  for (const [hx, hz, rx, ry, rz] of [
-    [410, 740, 175, 58, 120],
-    [620, 620, 210, 64, 130],
-    [-460, 720, 195, 52, 125],
-    [-690, 560, 225, 68, 140],
-  ]) {
-    const hillGeo = regGeo(new THREE.SphereGeometry(1, 24, 16, 0, Math.PI * 2, 0, Math.PI * 0.5));
-    const hill = new THREE.Mesh(hillGeo, paraHillMat);
-    hill.position.set(hx, 0, hz);
-    hill.scale.set(rx, ry, rz);
+  // Sculpted Volcanic Foothill Cinder Cones & Forested Ridges flanking Fuji's base apron (replaces smooth spheres!)
+  const foothillSpecs: Array<[number, number, number, number, number, number]> = [
+    [410, 740, 210, 62, 145, 1.3],
+    [630, 610, 240, 68, 155, 2.7],
+    [-460, 720, 225, 56, 150, 4.1],
+    [-700, 560, 255, 74, 165, 5.4],
+  ];
+  for (const [hx, hz, rx, ry, rz, seed] of foothillSpecs) {
+    const fSegR = isSoftwareGl ? 28 : 42;
+    const fSegH = isSoftwareGl ? 14 : 22;
+    const hVerts: number[] = [];
+    const hUvs: number[] = [];
+    const hColors: number[] = [];
+    const hIndices: number[] = [];
+    for (let ir = 0; ir <= fSegH; ir++) {
+      const t = ir / fSegH; // 0 = base perimeter, 1 = ridge crest
+      const radFrac = 1 - Math.pow(t, 0.92);
+      for (let ia = 0; ia <= fSegR; ia++) {
+        const u = ia / fSegR;
+        const ang = u * Math.PI * 2;
+        const ca = Math.cos(ang);
+        const sa = Math.sin(ang);
+        const rid = ridgedFBM(ca * 3.4 + seed, sa * 3.4 - seed * 0.7 + t * 1.2, 4);
+        const n2 = fbm(ca * 6.2 - seed, sa * 6.2 + seed, 3);
+        const px = ca * rx * radFrac * (0.85 + rid * 0.30);
+        const pz = sa * rz * radFrac * (0.85 + rid * 0.30);
+        const py = Math.pow(Math.sin(t * Math.PI * 0.5), 1.15) * ry * (0.76 + rid * 0.38) + (n2 - 0.5) * 8 * Math.sin(t * Math.PI);
+        hVerts.push(px, py, pz);
+        hUvs.push(u * 4, t * 2);
+        const crestRocky = smoothstep(0.65, 0.95, rid) * smoothstep(0.4, 0.9, t);
+        hColors.push(
+          THREE.MathUtils.lerp(0.15, 0.27, crestRocky),
+          THREE.MathUtils.lerp(0.22, 0.27, crestRocky),
+          THREE.MathUtils.lerp(0.14, 0.24, crestRocky),
+        );
+      }
+    }
+    const hRow = fSegR + 1;
+    for (let ir = 0; ir < fSegH; ir++) {
+      for (let ia = 0; ia < fSegR; ia++) {
+        const a = ir * hRow + ia;
+        const b = a + 1;
+        const c = a + hRow;
+        const d = c + 1;
+        hIndices.push(a, c, b, b, c, d);
+      }
+    }
+    const hillGeo = regGeo(new THREE.BufferGeometry());
+    hillGeo.setAttribute('position', new THREE.Float32BufferAttribute(hVerts, 3));
+    hillGeo.setAttribute('uv', new THREE.Float32BufferAttribute(hUvs, 2));
+    hillGeo.setAttribute('color', new THREE.Float32BufferAttribute(hColors, 3));
+    hillGeo.setIndex(hIndices);
+    hillGeo.computeVertexNormals();
+    const hill = new THREE.Mesh(hillGeo, terrainMat);
+    hill.position.set(hx, -4, hz);
     fujiGroup.add(hill);
   }
 
-  // Soft low-altitude atmospheric valley mist band (reduced opacity so the green forest belt reads clearly!)
+  // Soft low-altitude atmospheric valley mist band using organic fBM cloud wisps (zero sin stripes!)
   const mistMat = regMat(
     new THREE.ShaderMaterial({
       transparent: true,
@@ -1255,7 +1455,7 @@ export function buildFujiWorld(
       uniforms: {
         uColor: { value: new THREE.Color(0xdce6f5) },
         uTime: { value: 0 },
-        uOpacity: { value: 0.34 },
+        uOpacity: { value: 0.28 },
       },
       vertexShader: /* glsl */ `
         varying vec2 vUv;
@@ -1269,21 +1469,33 @@ export function buildFujiWorld(
         uniform float uTime;
         uniform float uOpacity;
         varying vec2 vUv;
+        float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float mNoise(vec2 p) {
+          vec2 i = floor(p);
+          vec2 f = fract(p);
+          vec2 u = f * f * (3.0 - 2.0 * f);
+          return mix(
+            mix(mHash(i), mHash(i + vec2(1.0, 0.0)), u.x),
+            mix(mHash(i + vec2(0.0, 1.0)), mHash(i + vec2(1.0, 1.0)), u.x),
+            u.y
+          );
+        }
         void main() {
-          float vert = smoothstep(0.0, 0.34, vUv.y) * smoothstep(1.0, 0.38, vUv.y);
-          float drift = 0.85 + 0.15 * sin(vUv.x * 18.84 + uTime * 0.18);
-          float a = vert * drift * uOpacity;
+          float ang = vUv.x * 6.2831853;
+          vec2 p = vec2(cos(ang), sin(ang)) * 3.2 + vec2(uTime * 0.015, vUv.y * 4.0);
+          float wisp = mNoise(p) * 0.65 + mNoise(p * 2.3) * 0.35;
+          float vert = smoothstep(0.0, 0.36, vUv.y) * smoothstep(1.0, 0.35, vUv.y);
+          float a = vert * smoothstep(0.28, 0.82, wisp) * uOpacity;
           gl_FragColor = vec4(uColor, a);
         }
       `,
     }),
   );
-  // Keep mist band tucked tightly around Mount Fuji's upper foothill slope (~350m north of the lakeside road)
   const mistBand = new THREE.Mesh(
-    regGeo(new THREE.CylinderGeometry(560, 855, 110, 64, 1, true)),
+    regGeo(new THREE.CylinderGeometry(565, 865, 118, 72, 1, true)),
     mistMat,
   );
-  mistBand.position.y = 190;
+  mistBand.position.y = 192;
   fujiGroup.add(mistBand);
 
   group.add(fujiGroup);
@@ -1396,20 +1608,30 @@ export function buildFujiWorld(
   // === 6a. Lush Green Wooded Unoshima Island in Lake Kawaguchiko (Reflected cleanly beside Fuji!) ===
   const islandX = 185;
   const islandZ = -630;
-  const islandGeo = regGeo(new THREE.SphereGeometry(1, 32, 16, 0, Math.PI * 2, 0, Math.PI * 0.5));
+  const islandGeo = regGeo(new THREE.SphereGeometry(1, 36, 18, 0, Math.PI * 2, 0, Math.PI * 0.5));
+  const iPos = islandGeo.attributes.position as THREE.BufferAttribute;
+  for (let i = 0; i < iPos.count; i++) {
+    const ix = iPos.getX(i);
+    const iy = iPos.getY(i);
+    const iz = iPos.getZ(i);
+    const crag = 0.84 + ridgedFBM(ix * 2.6 + 1.1, iz * 2.6 - 0.7, 3) * 0.34;
+    iPos.setXYZ(i, ix * crag, iy * (0.78 + crag * 0.28), iz * crag);
+  }
+  islandGeo.computeVertexNormals();
   const islandMat = regMat(
     new THREE.MeshStandardMaterial({
-      color: 0x3b4d2b,
+      color: 0x2f3e24,
       map: textures.groundDetailMap,
       normalMap: textures.groundDetailNormal,
-      normalScale: new THREE.Vector2(0.85, 0.85),
-      roughness: 1.0,
+      normalScale: new THREE.Vector2(1.05, 1.05),
+      roughnessMap: textures.groundDetailRoughness,
+      roughness: 0.95,
       metalness: 0.0,
-      envMapIntensity: 0.01,
+      envMapIntensity: 0.02,
     }),
   );
   const islandMesh = new THREE.Mesh(islandGeo, islandMat);
-  islandMesh.position.set(islandX, lakeCenter.y - 1.2, islandZ);
+  islandMesh.position.set(islandX, lakeCenter.y - 1.5, islandZ);
   islandMesh.scale.set(92, 16, 62);
   group.add(islandMesh);
 
@@ -1693,214 +1915,369 @@ export function buildFujiWorld(
     new THREE.MeshStandardMaterial({
       map: textures.barkMap,
       normalMap: textures.barkNormal,
-      normalScale: new THREE.Vector2(1.45, 1.45),
-      roughness: 1.0,
+      normalScale: new THREE.Vector2(1.55, 1.55),
+      roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.01,
     }),
   );
+
+  // Volumetric Japanese Cedar canopy geometry (3 intersecting vertical bough planes + 2 horizontal whorl rings merged into 1 draw call!)
+  const cedarCardParts: THREE.BufferGeometry[] = [];
+  for (let k = 0; k < 3; k++) {
+    const p = new THREE.PlaneGeometry(8.8, 13.8);
+    p.rotateY((k * Math.PI) / 3);
+    p.translate(0, 7.8, 0);
+    cedarCardParts.push(p);
+  }
+  for (const [whorlY, whorlScale, rotOff] of [
+    [5.2, 7.4, 0.2],
+    [8.4, 5.4, 1.1],
+    [11.2, 3.4, 2.2],
+  ]) {
+    const wp = new THREE.PlaneGeometry(whorlScale, whorlScale);
+    wp.rotateX(-Math.PI * 0.5 + 0.14);
+    wp.rotateY(rotOff);
+    wp.translate(0, whorlY, 0);
+    cedarCardParts.push(wp);
+  }
+  const cedarVolGeo = mergeGeos(cedarCardParts);
+  for (const cg of cedarCardParts) cg.dispose();
+
   const cedarCardGeo = regGeo(new THREE.PlaneGeometry(8.8, 13.8));
   const cedarCardMat = regMat(
     new THREE.MeshStandardMaterial({
       map: textures.cedarBoughMap,
       alphaTest: 0.36,
       side: THREE.DoubleSide,
-      roughness: 1.0,
+      roughness: 0.95,
       metalness: 0.0,
       envMapIntensity: 0.0,
     }),
   );
 
   const buildCedarForest = () => {
+    // 8a. Japanese Cedar (Sugi) Forest: tapered bark trunk + volumetric multi-whorl conifer canopy!
+    const CEDAR_COUNT = isSoftwareGl ? 380 : 720;
+    const cedarTrunkGeo = regGeo(new THREE.CylinderGeometry(0.14, 0.46, 12.6, 7));
 
-  // 8a. Japanese Cedar (Sugi) Forest: tapered bark trunk + 3 crossed feathered needle-bough planes!
-  const CEDAR_COUNT = isSoftwareGl ? 360 : 680;
-  const cedarTrunkGeo = regGeo(new THREE.CylinderGeometry(0.14, 0.42, 11.5, 7));
+    const cedarTrunks = new THREE.InstancedMesh(cedarTrunkGeo, trunkMat, CEDAR_COUNT);
+    const cedarCanopies = new THREE.InstancedMesh(cedarVolGeo, cedarCardMat, CEDAR_COUNT);
+    if (!isSoftwareGl) {
+      cedarTrunks.castShadow = true;
+    }
 
-  const cedarTrunks = new THREE.InstancedMesh(cedarTrunkGeo, trunkMat, CEDAR_COUNT);
-  const cedarCardsA = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, CEDAR_COUNT);
-  const cedarCardsB = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, CEDAR_COUNT);
-  const cedarCardsC = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, CEDAR_COUNT);
-  if (!isSoftwareGl) {
-    cedarTrunks.castShadow = true;
-    // Alpha-tested double-sided canopy cards skipped in shadow pass for massive FPS gain
-  }
+    let cedarPlaced = 0;
+    for (let i = 0; i < 2400 && cedarPlaced < CEDAR_COUNT; i++) {
+      const rx = (hash2(i * 1.73, 3.31) - 0.5) * 1650;
+      const rz = (hash2(i * 2.37, 7.13) - 0.5) * 1450 + 40;
+      if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 720) continue;
+      const closest = findClosestTrackPoint(rx, rz);
+      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.8) continue;
+      const y = sampleMinTerrainY(rx, rz, 0.85);
+      if (y < 0.25 || y > 84) continue;
 
-  let cedarPlaced = 0;
-  for (let i = 0; i < 2200 && cedarPlaced < CEDAR_COUNT; i++) {
-    const rx = (hash2(i * 1.73, 3.31) - 0.5) * 1650;
-    const rz = (hash2(i * 2.37, 7.13) - 0.5) * 1450 + 40;
-    // Keep lake water & panoramic sightline clear
-    if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 720) continue;
-    const closest = findClosestTrackPoint(rx, rz);
-    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.8) continue;
-    const y = sampleMinTerrainY(rx, rz, 0.8);
-    if (y < 0.25 || y > 82) continue;
+      const density = fbm(rx * 0.008, rz * 0.008, 2);
+      if (density < 0.28 && hash2(i, 4.9) > 0.35) continue;
 
-    // Natural clumping using fBM forest density
-    const density = fbm(rx * 0.008, rz * 0.008, 2);
-    if (density < 0.30 && hash2(i, 4.9) > 0.35) continue;
+      const sc = 0.75 + hash2(i, 9.9) * 1.28;
+      const scW = sc * (0.86 + hash2(i, 3.4) * 0.32);
+      const rot = hash2(i, 5.2) * Math.PI * 2;
+      const leanX = (hash2(i, 6.1) - 0.5) * 0.07;
+      const leanZ = (hash2(i, 7.8) - 0.5) * 0.07;
+      const tint = new THREE.Color().setHSL(
+        0.26 + (hash2(i, 1.4) - 0.5) * 0.06,
+        0.20 + hash2(i, 2.1) * 0.14,
+        0.60 + hash2(i, 2.8) * 0.26,
+      );
 
-    const sc = 0.72 + hash2(i, 9.9) * 1.25;
-    const scW = sc * (0.85 + hash2(i, 3.4) * 0.32);
-    const rot = hash2(i, 5.2) * Math.PI * 2;
-    const leanX = (hash2(i, 6.1) - 0.5) * 0.06;
-    const leanZ = (hash2(i, 7.8) - 0.5) * 0.06;
-    const tint = new THREE.Color().setHSL(
-      0.26 + (hash2(i, 1.4) - 0.5) * 0.07,
-      0.22 + hash2(i, 2.1) * 0.14,
-      0.62 + hash2(i, 2.8) * 0.26,
-    );
+      // Trunk seated 1.4m below min footprint height so zero trunks ever float
+      dummy.position.set(rx, y + 4.9 * sc, rz);
+      dummy.rotation.set(leanX, rot, leanZ);
+      dummy.scale.set(sc * 0.92, sc, sc * 0.92);
+      dummy.updateMatrix();
+      cedarTrunks.setMatrixAt(cedarPlaced, dummy.matrix);
 
-    dummy.position.set(rx, y + 4.6 * sc, rz);
-    dummy.rotation.set(leanX, rot, leanZ);
-    dummy.scale.set(sc * 0.92, sc, sc * 0.92);
-    dummy.updateMatrix();
-    cedarTrunks.setMatrixAt(cedarPlaced, dummy.matrix);
+      dummy.position.set(rx, y - 0.25 * sc, rz);
+      dummy.scale.set(scW, sc, scW);
+      dummy.updateMatrix();
+      cedarCanopies.setMatrixAt(cedarPlaced, dummy.matrix);
+      cedarCanopies.setColorAt(cedarPlaced, tint);
 
-    const cy = y + 8.0 * sc;
-    dummy.position.set(rx, cy, rz);
-    dummy.scale.set(scW, sc, 1);
-
-    dummy.rotation.set(leanX, rot, leanZ);
-    dummy.updateMatrix();
-    cedarCardsA.setMatrixAt(cedarPlaced, dummy.matrix);
-    cedarCardsA.setColorAt(cedarPlaced, tint);
-
-    dummy.rotation.set(leanX, rot + Math.PI / 3, leanZ);
-    dummy.updateMatrix();
-    cedarCardsB.setMatrixAt(cedarPlaced, dummy.matrix);
-    cedarCardsB.setColorAt(cedarPlaced, tint);
-
-    dummy.rotation.set(leanX, rot + (Math.PI * 2) / 3, leanZ);
-    dummy.updateMatrix();
-    cedarCardsC.setMatrixAt(cedarPlaced, dummy.matrix);
-    cedarCardsC.setColorAt(cedarPlaced, tint);
-
-    cedarPlaced++;
-  }
-  for (const im of [cedarTrunks, cedarCardsA, cedarCardsB, cedarCardsC]) {
-    im.count = cedarPlaced;
-    im.instanceMatrix.needsUpdate = true;
-    if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.computeBoundingSphere();
-    group.add(im);
-  }
-
+      cedarPlaced++;
+    }
+    for (const im of [cedarTrunks, cedarCanopies]) {
+      im.count = cedarPlaced;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      group.add(im);
+    }
   }; // end buildCedarForest
 
   const buildPineAndSakura = () => {
-  // 8b. Japanese Pine (Matsu) — Gnarled 3D Curved TubeGeometry Branches + Radiating Needle Fan Sprays!
-  const PINE_COUNT = isSoftwareGl ? 130 : 250;
-  const pineLimbParts: THREE.BufferGeometry[] = [];
-  // Gently curved main trunk
-  const mainTrunkCurve = new THREE.CatmullRomCurve3([
-    new THREE.Vector3(0, 0, 0),
-    new THREE.Vector3(0.18, 2.5, -0.08),
-    new THREE.Vector3(-0.12, 5.2, 0.14),
-    new THREE.Vector3(0.05, 8.2, -0.04),
-  ]);
-  pineLimbParts.push(new THREE.TubeGeometry(mainTrunkCurve, 8, 0.28, 7, false));
-  // 5 crooked organic 3D pine limbs sweeping outward at varied heights & azimuths
-  const pineTips: THREE.Vector3[] = [];
-  const branchSpecs = [
-    { h: 4.1, ang: 0.2, reach: 2.8, rise: 0.65, r: 0.12 },
-    { h: 4.9, ang: 2.1, reach: 2.5, rise: 0.75, r: 0.11 },
-    { h: 5.7, ang: 3.9, reach: 2.3, rise: 0.85, r: 0.10 },
-    { h: 6.5, ang: 5.2, reach: 1.9, rise: 0.90, r: 0.09 },
-    { h: 7.4, ang: 1.1, reach: 1.4, rise: 0.85, r: 0.08 },
-  ];
-  for (const bs of branchSpecs) {
-    const cx = Math.cos(bs.ang);
-    const cz = Math.sin(bs.ang);
-    const bCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, bs.h, 0),
-      new THREE.Vector3(cx * bs.reach * 0.45, bs.h - 0.15, cz * bs.reach * 0.45),
-      new THREE.Vector3(cx * bs.reach * 0.82, bs.h + bs.rise * 0.55, cz * bs.reach * 0.82),
-      new THREE.Vector3(cx * bs.reach, bs.h + bs.rise, cz * bs.reach),
+    // 8b. Japanese Pine (Akamatsu / Kuromatsu) — Gnarled 3D Curved Limbs + Multi-Layer Needle Fan Pads!
+    const PINE_COUNT = isSoftwareGl ? 140 : 280;
+    const pineLimbParts: THREE.BufferGeometry[] = [];
+    const mainTrunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(0.20, 2.5, -0.10),
+      new THREE.Vector3(-0.14, 5.2, 0.16),
+      new THREE.Vector3(0.06, 8.3, -0.04),
     ]);
-    pineLimbParts.push(new THREE.TubeGeometry(bCurve, 6, bs.r, 5, false));
-    pineTips.push(new THREE.Vector3(cx * bs.reach, bs.h + bs.rise, cz * bs.reach));
-  }
-  const pineTreeWoodGeo = mergeGeos(pineLimbParts);
-  for (const pg of pineLimbParts) pg.dispose();
-
-  // Radiating pine needle fan sprays mounted across the crooked branch tips!
-  const needleFanParts: THREE.BufferGeometry[] = [];
-  const fanGeoBase = new THREE.PlaneGeometry(3.4, 3.4);
-  for (const tip of [...pineTips, new THREE.Vector3(0.05, 8.6, -0.04)]) {
-    for (let k = 0; k < 2; k++) {
-      const f = fanGeoBase.clone();
-      f.rotateX(-Math.PI * 0.42 + (k === 0 ? 0.16 : -0.18));
-      f.rotateY(k * Math.PI * 0.5 + tip.x * 0.7);
-      f.translate(tip.x, tip.y + 0.15 + k * 0.25, tip.z);
-      needleFanParts.push(f);
+    pineLimbParts.push(new THREE.TubeGeometry(mainTrunkCurve, 8, 0.29, 7, false));
+    const pineTips: THREE.Vector3[] = [];
+    const branchSpecs = [
+      { h: 4.0, ang: 0.2, reach: 2.9, rise: 0.65, r: 0.13 },
+      { h: 4.8, ang: 2.1, reach: 2.6, rise: 0.78, r: 0.12 },
+      { h: 5.7, ang: 3.9, reach: 2.3, rise: 0.85, r: 0.11 },
+      { h: 6.6, ang: 5.2, reach: 1.95, rise: 0.92, r: 0.095 },
+      { h: 7.5, ang: 1.1, reach: 1.45, rise: 0.85, r: 0.085 },
+    ];
+    for (const bs of branchSpecs) {
+      const cx = Math.cos(bs.ang);
+      const cz = Math.sin(bs.ang);
+      const bCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, bs.h, 0),
+        new THREE.Vector3(cx * bs.reach * 0.45, bs.h - 0.15, cz * bs.reach * 0.45),
+        new THREE.Vector3(cx * bs.reach * 0.82, bs.h + bs.rise * 0.55, cz * bs.reach * 0.82),
+        new THREE.Vector3(cx * bs.reach, bs.h + bs.rise, cz * bs.reach),
+      ]);
+      pineLimbParts.push(new THREE.TubeGeometry(bCurve, 6, bs.r, 5, false));
+      pineTips.push(new THREE.Vector3(cx * bs.reach, bs.h + bs.rise, cz * bs.reach));
     }
-  }
-  fanGeoBase.dispose();
-  const pineCanopyGeo = mergeGeos(needleFanParts);
-  for (const ng of needleFanParts) ng.dispose();
+    const pineTreeWoodGeo = mergeGeos(pineLimbParts);
+    for (const pg of pineLimbParts) pg.dispose();
 
-  const pineCanopyMat = regMat(
-    new THREE.MeshStandardMaterial({
-      map: textures.pineNeedleFanMap,
-      alphaTest: 0.34,
-      side: THREE.DoubleSide,
-      roughness: 1.0,
-      metalness: 0.0,
-      envMapIntensity: 0.0,
-    }),
-  );
+    const needleFanParts: THREE.BufferGeometry[] = [];
+    const fanGeoBase = new THREE.PlaneGeometry(3.6, 3.6);
+    for (const tip of [...pineTips, new THREE.Vector3(0.06, 8.7, -0.04)]) {
+      for (let k = 0; k < 3; k++) {
+        const f = fanGeoBase.clone();
+        f.rotateX(-Math.PI * 0.44 + (k === 0 ? 0.18 : k === 1 ? -0.18 : 0.0));
+        f.rotateY(k * (Math.PI / 3) + tip.x * 0.7);
+        f.translate(tip.x, tip.y + 0.12 + k * 0.22, tip.z);
+        needleFanParts.push(f);
+      }
+    }
+    fanGeoBase.dispose();
+    const pineCanopyGeo = mergeGeos(needleFanParts);
+    for (const ng of needleFanParts) ng.dispose();
 
-  const pineWoodInst = new THREE.InstancedMesh(pineTreeWoodGeo, trunkMat, PINE_COUNT);
-  const pineCanopyInst = new THREE.InstancedMesh(pineCanopyGeo, pineCanopyMat, PINE_COUNT);
-  if (!isSoftwareGl) {
-    pineWoodInst.castShadow = true;
-    // Alpha-tested double-sided pine canopy skipped in shadow pass for massive FPS gain
-  }
-
-  let pinePlaced = 0;
-  for (let i = 0; i < 950 && pinePlaced < PINE_COUNT; i++) {
-    const rx = (hash2(i * 2.13, 8.1) - 0.5) * 1450;
-    const rz = (hash2(i * 1.49, 4.7) - 0.5) * 1250 + 80;
-    if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
-    const closest = findClosestTrackPoint(rx, rz);
-    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.4) continue;
-    const y = sampleMinTerrainY(rx, rz, 0.75);
-    if (y < 0.25 || y > 68) continue;
-
-    const sc = 0.76 + hash2(i, 7.7) * 0.94;
-    const yaw = hash2(i, 3.9) * Math.PI * 2;
-    const lean = (hash2(i, 2.5) - 0.5) * 0.14;
-    const tint = new THREE.Color().setHSL(
-      0.26 + (hash2(i, 8.2) - 0.5) * 0.06,
-      0.24 + hash2(i, 5.1) * 0.12,
-      0.66 + hash2(i, 6.4) * 0.22,
+    const pineCanopyMat = regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.pineNeedleFanMap,
+        alphaTest: 0.34,
+        side: THREE.DoubleSide,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.0,
+      }),
     );
 
-    dummy.position.set(rx, y - 0.85 * sc, rz);
-    dummy.rotation.set(lean * 0.5, yaw, lean);
-    dummy.scale.set(sc, sc, sc);
-    dummy.updateMatrix();
-    pineWoodInst.setMatrixAt(pinePlaced, dummy.matrix);
-    pineCanopyInst.setMatrixAt(pinePlaced, dummy.matrix);
-    pineCanopyInst.setColorAt(pinePlaced, tint);
+    const pineWoodInst = new THREE.InstancedMesh(pineTreeWoodGeo, trunkMat, PINE_COUNT);
+    const pineCanopyInst = new THREE.InstancedMesh(pineCanopyGeo, pineCanopyMat, PINE_COUNT);
+    if (!isSoftwareGl) {
+      pineWoodInst.castShadow = true;
+    }
 
-    pinePlaced++;
-  }
-  for (const im of [pineWoodInst, pineCanopyInst]) {
-    im.count = pinePlaced;
-    im.instanceMatrix.needsUpdate = true;
-    if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.computeBoundingSphere();
-    group.add(im);
-  }
+    let pinePlaced = 0;
+    for (let i = 0; i < 1050 && pinePlaced < PINE_COUNT; i++) {
+      const rx = (hash2(i * 2.13, 8.1) - 0.5) * 1450;
+      const rz = (hash2(i * 1.49, 4.7) - 0.5) * 1250 + 80;
+      if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
+      const closest = findClosestTrackPoint(rx, rz);
+      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.4) continue;
+      const y = sampleMinTerrainY(rx, rz, 0.8);
+      if (y < 0.25 || y > 72) continue;
 
+      const sc = 0.78 + hash2(i, 7.7) * 0.96;
+      const yaw = hash2(i, 3.9) * Math.PI * 2;
+      const lean = (hash2(i, 2.5) - 0.5) * 0.14;
+      const tint = new THREE.Color().setHSL(
+        0.26 + (hash2(i, 8.2) - 0.5) * 0.06,
+        0.22 + hash2(i, 5.1) * 0.12,
+        0.64 + hash2(i, 6.4) * 0.22,
+      );
+
+      dummy.position.set(rx, y - 0.95 * sc, rz);
+      dummy.rotation.set(lean * 0.5, yaw, lean);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      pineWoodInst.setMatrixAt(pinePlaced, dummy.matrix);
+      pineCanopyInst.setMatrixAt(pinePlaced, dummy.matrix);
+      pineCanopyInst.setColorAt(pinePlaced, tint);
+
+      pinePlaced++;
+    }
+    for (const im of [pineWoodInst, pineCanopyInst]) {
+      im.count = pinePlaced;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      group.add(im);
+    }
   }; // end buildPineAndSakura
+
+  const buildBroadleafAndShrubs = () => {
+    // 8b2. Deciduous Mountain Broadleaf Trees (Japanese Maple / Beech / Oak) + Mountain Shrubs
+    const DEC_COUNT = isSoftwareGl ? 110 : 230;
+    const decWoodParts: THREE.BufferGeometry[] = [];
+    const decTrunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, 0, 0),
+      new THREE.Vector3(-0.12, 1.8, 0.08),
+      new THREE.Vector3(0.08, 3.6, -0.06),
+    ]);
+    decWoodParts.push(new THREE.TubeGeometry(decTrunkCurve, 6, 0.26, 6, false));
+    const crownAnchors: THREE.Vector3[] = [new THREE.Vector3(0, 5.4, 0)];
+    for (let b = 0; b < 4; b++) {
+      const ang = (b / 4) * Math.PI * 2 + 0.35;
+      const cx = Math.cos(ang);
+      const cz = Math.sin(ang);
+      const reach = 2.0 + (b % 2) * 0.45;
+      const topH = 4.6 + (b % 2) * 0.65;
+      const fork = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0.04, 2.7, -0.02),
+        new THREE.Vector3(cx * reach * 0.52, 3.7, cz * reach * 0.52),
+        new THREE.Vector3(cx * reach, topH, cz * reach),
+      ]);
+      decWoodParts.push(new THREE.TubeGeometry(fork, 5, 0.11, 5, false));
+      crownAnchors.push(new THREE.Vector3(cx * reach * 0.9, topH + 0.55, cz * reach * 0.9));
+    }
+    const decWoodGeo = mergeGeos(decWoodParts);
+    for (const dg of decWoodParts) dg.dispose();
+
+    const decCrownParts: THREE.BufferGeometry[] = [];
+    const leafCardBase = new THREE.PlaneGeometry(4.2, 4.0);
+    for (let c = 0; c < crownAnchors.length; c++) {
+      const a = crownAnchors[c];
+      for (let k = 0; k < 2; k++) {
+        const lc = leafCardBase.clone();
+        lc.rotateX((k === 0 ? 0.16 : -0.20));
+        lc.rotateY(c * 1.15 + k * Math.PI * 0.48);
+        lc.translate(a.x, a.y, a.z);
+        decCrownParts.push(lc);
+      }
+    }
+    leafCardBase.dispose();
+    const decCrownGeo = mergeGeos(decCrownParts);
+    for (const dg of decCrownParts) dg.dispose();
+
+    const decMat = regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.deciduousLeafMap,
+        alphaTest: 0.36,
+        side: THREE.DoubleSide,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.0,
+      }),
+    );
+
+    const decWoodInst = new THREE.InstancedMesh(decWoodGeo, trunkMat, DEC_COUNT);
+    const decCrownInst = new THREE.InstancedMesh(decCrownGeo, decMat, DEC_COUNT);
+    if (!isSoftwareGl) decWoodInst.castShadow = true;
+
+    let decPlaced = 0;
+    for (let i = 0; i < 900 && decPlaced < DEC_COUNT; i++) {
+      const rx = (hash2(i * 3.17, 2.91) - 0.5) * 1450;
+      const rz = (hash2(i * 1.83, 6.41) - 0.5) * 1250 + 60;
+      if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
+      const closest = findClosestTrackPoint(rx, rz);
+      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 5.2) continue;
+      const y = sampleMinTerrainY(rx, rz, 0.9);
+      if (y < 0.25 || y > 62) continue;
+
+      const sc = 0.78 + hash2(i, 4.3) * 0.72;
+      const yaw = hash2(i, 8.8) * Math.PI * 2;
+      // Rich natural palette: spring/summer forest green + occasional muted autumn bronze-olive
+      const warmAccent = hash2(i, 1.7) > 0.80;
+      const tint = warmAccent
+        ? new THREE.Color().setHSL(0.08 + hash2(i, 3.2) * 0.05, 0.38, 0.56 + hash2(i, 5.5) * 0.14)
+        : new THREE.Color().setHSL(0.24 + (hash2(i, 3.2) - 0.5) * 0.07, 0.24 + hash2(i, 6.6) * 0.12, 0.62 + hash2(i, 5.5) * 0.22);
+
+      dummy.position.set(rx, y - 0.9 * sc, rz);
+      dummy.rotation.set((hash2(i, 2.2) - 0.5) * 0.06, yaw, (hash2(i, 7.1) - 0.5) * 0.06);
+      dummy.scale.set(sc, sc, sc);
+      dummy.updateMatrix();
+      decWoodInst.setMatrixAt(decPlaced, dummy.matrix);
+      decCrownInst.setMatrixAt(decPlaced, dummy.matrix);
+      decCrownInst.setColorAt(decPlaced, tint);
+      decPlaced++;
+    }
+    for (const im of [decWoodInst, decCrownInst]) {
+      im.count = decPlaced;
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      group.add(im);
+    }
+
+    // Dense Mountain Shrub & Underbrush Clumps along forest margins & roadsides
+    const SHRUB_COUNT = isSoftwareGl ? 220 : 480;
+    const shrubParts: THREE.BufferGeometry[] = [];
+    for (let k = 0; k < 3; k++) {
+      const sp = new THREE.PlaneGeometry(2.8, 2.1);
+      sp.rotateX(k === 0 ? 0.12 : -0.10);
+      sp.rotateY((k * Math.PI) / 3);
+      sp.translate(0, 0.85, 0);
+      shrubParts.push(sp);
+    }
+    const shrubGeo = mergeGeos(shrubParts);
+    for (const sg of shrubParts) sg.dispose();
+    const shrubMat = regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.bushFoliageMap,
+        alphaTest: 0.36,
+        side: THREE.DoubleSide,
+        roughness: 0.96,
+        metalness: 0.0,
+        envMapIntensity: 0.0,
+      }),
+    );
+    const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, SHRUB_COUNT);
+    let shPlaced = 0;
+    for (let i = 0; i < SHRUB_COUNT; i++) {
+      let sx: number;
+      let sz: number;
+      if (i % 2 === 0) {
+        // Roadside verge shrubs cleanly outside guardrails
+        const u = i / SHRUB_COUNT + (hash2(i, 4.1) - 0.5) * 0.004;
+        const s = sampleTrackAtDistance(u * trackLength);
+        const side = i % 4 === 0 ? 1 : -1;
+        const dist = halfRoadWidth + shoulderW + 2.8 + hash2(i, 5.9) * 11.5;
+        sx = s.x + s.rx * side * dist;
+        sz = s.z + s.rz * side * dist;
+      } else {
+        sx = (hash2(i * 2.41, 1.8) - 0.5) * 1200;
+        sz = (hash2(i * 1.97, 7.3) - 0.5) * 1050 + 60;
+        if (sz < -245 && sz > -820 && Math.abs(sx + 25) < 700) continue;
+        if (Math.sqrt(findClosestTrackPoint(sx, sz).distanceSq) < halfRoadWidth + shoulderW + 3.0) continue;
+      }
+      const sy = sampleMinTerrainY(sx, sz, 0.7);
+      if (sy < 0.05 || sy > 76) continue;
+      const sc = 0.68 + hash2(i, 9.2) * 0.85;
+      dummy.position.set(sx, sy - 0.18 * sc, sz);
+      dummy.rotation.set(0, hash2(i, 3.3) * Math.PI * 2, 0);
+      dummy.scale.set(sc * (0.9 + hash2(i, 1.2) * 0.35), sc, sc);
+      dummy.updateMatrix();
+      shrubInst.setMatrixAt(shPlaced, dummy.matrix);
+      shrubInst.setColorAt(
+        shPlaced,
+        new THREE.Color().setHSL(0.24 + (hash2(i, 6.4) - 0.5) * 0.07, 0.24, 0.58 + hash2(i, 8.1) * 0.26),
+      );
+      shPlaced++;
+    }
+    shrubInst.count = shPlaced;
+    shrubInst.instanceMatrix.needsUpdate = true;
+    if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
+    shrubInst.computeBoundingSphere();
+    group.add(shrubInst);
+  }; // end buildBroadleafAndShrubs
 
   const buildShorelineTrees = () => {
   // 8c. Natural Far-Shore Cypress / Cedar Treeline along Lake Kawaguchiko (matching photo shoreline!)
-  const SHORE_TREES = 180;
+  const SHORE_TREES = 200;
   const shoreCards = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, SHORE_TREES);
   let sPlaced = 0;
   for (let i = 0; i < SHORE_TREES; i++) {
@@ -2009,15 +2386,15 @@ export function buildFujiWorld(
   }; // end buildSakuraAndUnderbrush
 
   const buildGrassRocksFernsSigns = () => {
-  // 8e. Japanese Roadside Grass, Susuki Plumes & Wild Underbrush (dense natural road-to-terrain border!)
-  const GRASS_COUNT = isSoftwareGl ? 360 : 880;
+  // 8e. Dense Japanese Roadside Wild Grass, Susuki Plumes & Underbrush
+  const GRASS_COUNT = isSoftwareGl ? 420 : 1100;
   const grassGeo = regGeo(new THREE.PlaneGeometry(1.9, 1.35));
   const grassMat = regMat(
     new THREE.MeshStandardMaterial({
       map: textures.grassTuftMap,
       alphaTest: 0.34,
       side: THREE.DoubleSide,
-      roughness: 1.0,
+      roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.0,
     }),
@@ -2029,14 +2406,14 @@ export function buildFujiWorld(
     const u = (i / GRASS_COUNT) + (hash2(i, 1.1) - 0.5) * 0.002;
     const s = sampleTrackAtDistance(u * trackLength);
     const side = i % 2 === 0 ? 1 : -1;
-    const dist = halfRoadWidth + shoulderW + 1.8 + hash2(i, 3.7) * 9.5;
+    const dist = halfRoadWidth + shoulderW + 1.8 + hash2(i, 3.7) * 10.5;
     const gx = s.x + s.rx * side * dist;
     const gz = s.z + s.rz * side * dist;
     const gy = sampleRenderedTerrainY(gx, gz);
     if (gy < -0.2) continue;
-    const sc = 0.72 + hash2(i, 5.9) * 1.15;
+    const sc = 0.72 + hash2(i, 5.9) * 1.18;
     const yaw = hash2(i, 7.2) * Math.PI * 2;
-    const tint = new THREE.Color().setHSL(0.22 + (hash2(i, 4.4) - 0.5) * 0.07, 0.21, 0.66 + hash2(i, 2.2) * 0.24);
+    const tint = new THREE.Color().setHSL(0.22 + (hash2(i, 4.4) - 0.5) * 0.07, 0.21, 0.64 + hash2(i, 2.2) * 0.24);
 
     dummy.position.set(gx, gy + 0.42 * sc, gz);
     dummy.scale.set(sc * 1.15, sc, 1);
@@ -2059,54 +2436,109 @@ export function buildFujiWorld(
     group.add(im);
   }
 
-  // 8f. Moss-Dusted Stratified Volcanic Rock Formations & Roadside Boulders
-  const ROCK_COUNT = 280;
-  const rockGeo = regGeo(new THREE.DodecahedronGeometry(1.4, 2));
-  const rockPosAttr = rockGeo.attributes.position as THREE.BufferAttribute;
-  for (let i = 0; i < rockPosAttr.count; i++) {
-    const vx = rockPosAttr.getX(i);
-    const vy = rockPosAttr.getY(i);
-    const vz = rockPosAttr.getZ(i);
-    // Horizontal layered sedimentary fracture feel matching reference photo!
-    const strata = Math.sin(vy * 5.2) * 0.08;
-    const n = 0.78 + strata + valueNoise(vx * 1.9 + 3.1, vz * 1.9 + vy * 1.3) * 0.38;
-    rockPosAttr.setXYZ(i, vx * n, vy * n * 0.72, vz * n);
-  }
-  rockGeo.computeVertexNormals();
+  // 8f. Multi-Variant Weathered Basalt / Granite Rock Outcrops & Geological Talus Clusters
+  const makeSculptedRockGeo = (seed: number, stretchY: number, flatLedge: number): THREE.BufferGeometry => {
+    const g = regGeo(new THREE.IcosahedronGeometry(1.42, 2));
+    const pAttr = g.attributes.position as THREE.BufferAttribute;
+    const cols = new Float32Array(pAttr.count * 3);
+    for (let i = 0; i < pAttr.count; i++) {
+      const vx = pAttr.getX(i);
+      const vy = pAttr.getY(i);
+      const vz = pAttr.getZ(i);
+      // Directional volcanic cleavage planes + stepped rock fractures
+      const cleave = Math.abs(Math.sin(vy * 3.1 + vx * 1.4 + seed)) * flatLedge;
+      const r1 = ridgedFBM(vx * 1.2 + seed, vz * 1.2 + vy * 0.9 - seed, 3);
+      const n = 0.72 + cleave + r1 * 0.42;
+      const nx = vx * n;
+      const ny = vy * n * stretchY;
+      const nz = vz * n;
+      pAttr.setXYZ(i, nx, ny, nz);
+
+      // Base AO darkening + subtle mossy top patina
+      const ao = THREE.MathUtils.clamp(0.66 + ny * 0.22, 0.52, 0.98);
+      const mossTop = ny > 0.35 ? smoothstep(0.35, 1.0, ny) * 0.22 : 0;
+      cols[i * 3] = ao * (1 - mossTop * 0.18);
+      cols[i * 3 + 1] = ao * (1 + mossTop * 0.14);
+      cols[i * 3 + 2] = ao * (1 - mossTop * 0.28);
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    g.computeVertexNormals();
+    return g;
+  };
+
+  const rockGeos = [
+    makeSculptedRockGeo(1.7, 0.70, 0.14), // Broad stratified boulder
+    makeSculptedRockGeo(4.3, 1.08, 0.18), // Angular outcrop pinnacle
+    makeSculptedRockGeo(8.9, 0.56, 0.12), // Low shelf talus block
+  ];
   const rockMat = regMat(
     new THREE.MeshStandardMaterial({
+      vertexColors: true,
       map: textures.rockMap,
       normalMap: textures.rockNormal,
-      normalScale: new THREE.Vector2(1.4, 1.4),
-      roughness: 0.96,
+      normalScale: new THREE.Vector2(1.55, 1.55),
+      roughnessMap: textures.rockRoughness,
+      roughness: 0.95,
       metalness: 0.0,
       envMapIntensity: 0.02,
-      color: 0x696d66,
+      color: 0x80837b,
     }),
   );
-  const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, ROCK_COUNT);
-  let rockPlaced = 0;
-  for (let i = 0; i < 950 && rockPlaced < ROCK_COUNT; i++) {
-    const rx = (hash2(i * 3.1, 1.2) - 0.5) * 1050;
-    const rz = (hash2(i * 1.9, 5.4) - 0.5) * 950 + 60;
-    const sc = 0.55 + hash2(i, 6.7) * 2.8;
-    const rockFootprintR = sc * 1.65;
-    const closest = findClosestTrackPoint(rx, rz);
-    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 3.6 + rockFootprintR) continue;
-    const minY = sampleMinTerrainY(rx, rz, rockFootprintR * 0.7);
+
+  const CLUSTER_COUNT = isSoftwareGl ? 65 : 130;
+  const MAX_PER_VARIANT = CLUSTER_COUNT * 2;
+  const rockInsts = rockGeos.map((rg) => new THREE.InstancedMesh(rg, rockMat, MAX_PER_VARIANT));
+  const rockVariantCounts = [0, 0, 0];
+
+  for (let i = 0; i < 420 && rockVariantCounts[0] < CLUSTER_COUNT; i++) {
+    const cx = (hash2(i * 3.1, 1.2) - 0.5) * 1100;
+    const cz = (hash2(i * 1.9, 5.4) - 0.5) * 980 + 60;
+    if (cz < -245 && cz > -820 && Math.abs(cx + 25) < 700) continue;
+    const scAnchor = 0.85 + hash2(i, 6.7) * 2.9;
+    const anchorFootR = scAnchor * 1.75;
+    if (Math.sqrt(findClosestTrackPoint(cx, cz).distanceSq) < halfRoadWidth + shoulderW + 3.8 + anchorFootR) continue;
+    const minY = sampleMinTerrainY(cx, cz, anchorFootR * 0.72);
     if (minY < 0.05) continue;
-    // Firmly embed ~28% of rock height below lowest footprint point so zero boulders float on slopes!
-    dummy.position.set(rx, minY + sc * 0.14, rz);
-    dummy.rotation.set(hash2(i, 2.1) * 0.30, hash2(i, 3.2) * Math.PI * 2, hash2(i, 4.3) * 0.30);
-    dummy.scale.set(sc * 1.3, sc * 0.74, sc);
-    dummy.updateMatrix();
-    rockInst.setMatrixAt(rockPlaced, dummy.matrix);
-    rockPlaced++;
+
+    // Place anchor boulder deeply embedded (~32% below minY so zero floating!)
+    const v0 = i % 3;
+    if (rockVariantCounts[v0] < MAX_PER_VARIANT) {
+      dummy.position.set(cx, minY + scAnchor * 0.12, cz);
+      dummy.rotation.set(hash2(i, 2.1) * 0.25, hash2(i, 3.2) * Math.PI * 2, hash2(i, 4.3) * 0.25);
+      dummy.scale.set(scAnchor * 1.28, scAnchor * 0.82, scAnchor);
+      dummy.updateMatrix();
+      rockInsts[v0].setMatrixAt(rockVariantCounts[v0]++, dummy.matrix);
+    }
+
+    // Place 1-2 smaller talus rocks clustered naturally around anchor
+    const sats = 1 + (i % 2);
+    for (let sIdx = 0; sIdx < sats; sIdx++) {
+      const ang = hash2(i + sIdx * 13, 5.1) * Math.PI * 2;
+      const distR = anchorFootR + 0.6 + hash2(i + sIdx * 7, 2.9) * 3.8;
+      const sx = cx + Math.cos(ang) * distR;
+      const sz = cz + Math.sin(ang) * distR;
+      const scSat = scAnchor * (0.35 + hash2(i, sIdx + 3.4) * 0.42);
+      const satR = scSat * 1.6;
+      if (Math.sqrt(findClosestTrackPoint(sx, sz).distanceSq) < halfRoadWidth + shoulderW + 3.6 + satR) continue;
+      const satY = sampleMinTerrainY(sx, sz, satR * 0.7);
+      if (satY < 0.05) continue;
+      const vS = (i + sIdx + 1) % 3;
+      if (rockVariantCounts[vS] < MAX_PER_VARIANT) {
+        dummy.position.set(sx, satY + scSat * 0.10, sz);
+        dummy.rotation.set(hash2(i + sIdx, 7.1) * 0.35, hash2(i + sIdx, 8.2) * Math.PI * 2, hash2(i + sIdx, 9.3) * 0.35);
+        dummy.scale.set(scSat * 1.2, scSat * 0.75, scSat);
+        dummy.updateMatrix();
+        rockInsts[vS].setMatrixAt(rockVariantCounts[vS]++, dummy.matrix);
+      }
+    }
   }
-  rockInst.count = rockPlaced;
-  rockInst.instanceMatrix.needsUpdate = true;
-  rockInst.computeBoundingSphere();
-  group.add(rockInst);
+  for (let v = 0; v < rockInsts.length; v++) {
+    const im = rockInsts[v];
+    im.count = rockVariantCounts[v];
+    im.instanceMatrix.needsUpdate = true;
+    im.computeBoundingSphere();
+    group.add(im);
+  }
 
   // 8g. Arching 3D Forest Fern Clumps nestled beside mossy roadside rocks & shady banks!
   const frondGeos: THREE.BufferGeometry[] = [];
@@ -2114,9 +2546,8 @@ export function buildFujiWorld(
     const fg = new THREE.PlaneGeometry(0.68, 1.48, 1, 6);
     const fPos = fg.attributes.position as THREE.BufferAttribute;
     for (let k = 0; k < fPos.count; k++) {
-      const ly = fPos.getY(k) + 0.74; // 0 base -> 1.48 tip
+      const ly = fPos.getY(k) + 0.74;
       const t = THREE.MathUtils.clamp(ly / 1.48, 0, 1);
-      // Graceful arching outward bend!
       fPos.setZ(k, Math.pow(t, 1.25) * 1.05);
       fPos.setY(k, Math.sin(t * Math.PI * 0.78) * 0.62);
     }
@@ -2131,24 +2562,24 @@ export function buildFujiWorld(
       map: textures.fernFrondMap,
       alphaTest: 0.32,
       side: THREE.DoubleSide,
-      roughness: 1.0,
+      roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.0,
     }),
   );
-  const FERN_COUNT = isSoftwareGl ? 180 : 380;
+  const FERN_COUNT = isSoftwareGl ? 190 : 420;
   const fernInst = new THREE.InstancedMesh(fernClumpGeo, fernMat, FERN_COUNT);
   let fernPlaced = 0;
   for (let i = 0; i < FERN_COUNT; i++) {
     const u = (i / FERN_COUNT) + (hash2(i, 5.1) - 0.5) * 0.004;
     const s = sampleTrackAtDistance(u * trackLength);
     const side = i % 2 === 0 ? -1 : 1;
-    const dist = halfRoadWidth + shoulderW + 2.2 + hash2(i, 8.3) * 8.4;
+    const dist = halfRoadWidth + shoulderW + 2.2 + hash2(i, 8.3) * 9.2;
     const fx = s.x + s.rx * side * dist;
     const fz = s.z + s.rz * side * dist;
     const fy = sampleRenderedTerrainY(fx, fz);
     if (fy < -0.1) continue;
-    const sc = 0.72 + hash2(i, 2.9) * 0.78;
+    const sc = 0.72 + hash2(i, 2.9) * 0.80;
     dummy.position.set(fx, fy - 0.14, fz);
     dummy.rotation.set(0, hash2(i, 9.7) * Math.PI * 2, 0);
     dummy.scale.set(sc, sc, sc);
@@ -2187,7 +2618,6 @@ export function buildFujiWorld(
     const chevPoles = new THREE.InstancedMesh(chevPoleGeo, signPoleMat, chevSamples.length);
     const chevBoards = new THREE.InstancedMesh(chevBoardGeo, chevronMat, chevSamples.length);
     chevSamples.forEach((s, idx) => {
-      // Place chevron on the OUTSIDE of the bend facing approaching traffic, pole deeply seated!
       const side = s.curvature > 0 ? -1 : 1;
       const dist = halfRoadWidth + shoulderW + 0.75;
       const sx = s.x + s.rx * side * dist;
@@ -2214,7 +2644,6 @@ export function buildFujiWorld(
     group.add(chevPoles, chevBoards);
   }
 
-  // Speed limit 60 circular signs (poles seated deeply below embankment!)
   for (const frac of [0.10, 0.34, 0.54, 0.78, 0.92]) {
     const s = sampleTrackAtDistance(trackLength * frac);
     const dist = halfRoadWidth + shoulderW + 0.95;
@@ -2231,7 +2660,6 @@ export function buildFujiWorld(
     group.add(disc);
   }
 
-  // Iconic blue Japanese route guide signs: 富士山 Mt. Fuji / 河口湖 139 ↑
   for (const frac of [0.03, 0.22, 0.68]) {
     const s = sampleTrackAtDistance(trackLength * frac);
     const dist = halfRoadWidth + shoulderW + 1.25;
@@ -2258,17 +2686,19 @@ export function buildFujiWorld(
   }; // end buildGrassRocksFernsSigns
 
   const buildFujiHighRes = () => {
-    // Clean single-pass 1024×512 high-resolution Fuji albedo & bump upgrade (4× faster than 2048×1024!)
-    const fullW = isSoftwareGl ? 512 : 1024;
-    const fullH = isSoftwareGl ? 256 : 512;
-    const { colTex: hiCol, bumpTex: hiBump } = buildFujiTexturesAt(fullW, fullH);
+    const fullW = isSoftwareGl ? 512 : 1280;
+    const fullH = isSoftwareGl ? 256 : 640;
+    const { colTex: hiCol, normTex: hiNorm, roughTex: hiRough } = buildFujiTexturesAt(fullW, fullH);
     const oldCol = snowCapMat.map;
-    const oldBump = snowCapMat.bumpMap;
+    const oldNorm = snowCapMat.normalMap;
+    const oldRough = snowCapMat.roughnessMap;
     snowCapMat.map = hiCol;
-    snowCapMat.bumpMap = hiBump;
+    snowCapMat.normalMap = hiNorm;
+    snowCapMat.roughnessMap = hiRough;
     snowCapMat.needsUpdate = true;
     oldCol?.dispose();
-    oldBump?.dispose();
+    oldNorm?.dispose();
+    oldRough?.dispose();
   };
 
   const getProgressiveTasks = () => [
@@ -2277,8 +2707,9 @@ export function buildFujiWorld(
     { label: 'Planting Japanese cedar forest', run: buildCedarForest },
     { label: 'Adding shoreline cypress treeline', run: buildShorelineTrees },
     { label: 'Placing gnarled Japanese pines', run: buildPineAndSakura },
+    { label: 'Planting broadleaf trees & mountain shrubs', run: buildBroadleafAndShrubs },
     { label: 'Adding sakura blossoms along circuit', run: buildSakuraAndUnderbrush },
-    { label: 'Grounding rocks, grass, ferns & signage', run: buildGrassRocksFernsSigns },
+    { label: 'Grounding rock clusters, grass, ferns & signage', run: buildGrassRocksFernsSigns },
     { label: 'Refining Mount Fuji snow & volcanic ridges', run: buildFujiHighRes },
   ];
 

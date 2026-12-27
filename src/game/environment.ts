@@ -199,7 +199,7 @@ export class DynamicEnvironment {
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x443b30, 0.84);
+    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x3b352c, 0.84);
     scene.add(this.hemiLight);
 
     this.rimLight = new THREE.DirectionalLight(0x82ace3, 0.22);
@@ -207,7 +207,7 @@ export class DynamicEnvironment {
     scene.add(this.rimLight);
 
     // 3. Subtle Aerial Perspective Exponential Fog (crisp natural depth without haze wash)
-    this.fog = new THREE.FogExp2(0xd2dceb, 0.00016);
+    this.fog = new THREE.FogExp2(0xcad7ea, 0.00021);
     scene.fog = this.fog;
     scene.background = this.fog.color;
   }
@@ -297,7 +297,7 @@ export class DynamicEnvironment {
 
     // Weather atmosphere tint (kept crisp around trees & massive Fuji!)
     let cloudCover = 0.22;
-    let fogDensity = 0.00016;
+    let fogDensity = 0.00021;
     if (w === 'mist') {
       cloudCover = 0.42;
       fogDensity = 0.00058;
@@ -351,7 +351,7 @@ export class DynamicEnvironment {
     this.sunLight.intensity = baseIntensity + this.state.lightningFlash * 3.8;
 
     this.hemiLight.color.copy(this._curZenith).lerp(this._curHorizon, 0.55);
-    this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x443b30);
+    this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x3b352c);
     this.hemiLight.intensity = THREE.MathUtils.lerp(0.84, 0.42, nightF) + this.state.lightningFlash * 1.4;
 
     this.rimLight.color.setHex(nightF > 0.5 ? 0x5278b8 : 0x82ace3);
@@ -360,7 +360,7 @@ export class DynamicEnvironment {
     // Clean aerial perspective fog preserving mid-ground mountain depth & Fuji clarity
     this._fogColor.copy(this._curHorizon);
     if (nightF < 0.35 && w === 'clear') {
-      this._fogColor.lerp(new THREE.Color(0x9eb3d6), 0.22);
+      this._fogColor.lerp(new THREE.Color(0xa6bad9), 0.22);
     }
     this._fogColor.offsetHSL(0, 0, this.state.lightningFlash * 0.25);
     this.fog.color.copy(this._fogColor);
