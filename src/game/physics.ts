@@ -185,10 +185,10 @@ export class CarPhysics {
     const cosH = Math.cos(this.heading);
     // Exact local wheel coordinates matching carModel.ts (FL=+X,+Z, FR=-X,+Z, RL=+X,-Z, RR=-X,-Z)
     const wheelLocal = [
-      { key: 'fl' as const, lx: 0.772, lz: 1.43 },
-      { key: 'fr' as const, lx: -0.772, lz: 1.43 },
-      { key: 'rl' as const, lx: 0.782, lz: -1.43 },
-      { key: 'rr' as const, lx: -0.782, lz: -1.43 },
+      { key: 'fl' as const, lx: 0.746, lz: 1.43 },
+      { key: 'fr' as const, lx: -0.746, lz: 1.43 },
+      { key: 'rl' as const, lx: 0.776, lz: -1.43 },
+      { key: 'rr' as const, lx: -0.776, lz: -1.43 },
     ];
 
     const yW = [0, 0, 0, 0];
@@ -213,7 +213,7 @@ export class CarPhysics {
     //   +pitch tilts +Z (nose) DOWN => pitch = atan2(rearY - frontY, wheelbase)
     //   +roll  lifts +X (left) UP   => roll  = atan2(leftY - rightY, trackWidth)
     const wheelBase = 2.86;
-    const avgTrackW = 1.554;
+    const avgTrackW = 1.522;
     const targetPitch = Math.atan2(rearY - frontY, wheelBase);
     const targetRoll = Math.atan2(leftY - rightY, avgTrackW);
 

@@ -224,9 +224,9 @@ export function createProceduralTextures(
   const ftImg = ftCtx.createImageData(512, 512);
   const ftd = ftImg.data;
   for (let i = 0; i < ftd.length; i += 4) {
-    ftd[i] = 13;
-    ftd[i + 1] = 111;
-    ftd[i + 2] = 78;
+    ftd[i] = 9;
+    ftd[i + 1] = 88;
+    ftd[i + 2] = 61;
     ftd[i + 3] = 255;
   }
   for (let i = 0; i < 6500; i++) {
@@ -236,20 +236,20 @@ export function createProceduralTextures(
     const big = r > 0.88 ? 2 : 1;
     let rr: number, gg: number, bb: number, a: number;
     if (r > 0.62) {
-      rr = 28 + (i % 24);
-      gg = 158 + (i % 38);
-      bb = 110 + (i % 30);
-      a = 0.18 + (r - 0.62) * 0.4;
+      rr = 16 + (i % 18);
+      gg = 122 + (i % 28);
+      bb = 84 + (i % 22);
+      a = 0.16 + (r - 0.62) * 0.34;
     } else if (r > 0.3) {
       rr = 4;
-      gg = 86;
-      bb = 74;
+      gg = 70;
+      bb = 56;
       a = 0.18;
     } else {
-      rr = 5;
-      gg = 48;
-      bb = 34;
-      a = 0.16;
+      rr = 3;
+      gg = 38;
+      bb = 28;
+      a = 0.18;
     }
     const ia = 1 - a;
     for (let dy = 0; dy < big; dy++) {
@@ -264,23 +264,23 @@ export function createProceduralTextures(
   ftCtx.putImageData(ftImg, 0, 0);
 
   const [pAlbC, pAlbCtx] = makeCanvas(PAINT_SIZE, PAINT_SIZE);
-  pAlbCtx.fillStyle = '#0b5b3e';
+  pAlbCtx.fillStyle = '#074931';
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const flakePat = pAlbCtx.createPattern(flakeTile, 'repeat');
   if (flakePat) {
     pAlbCtx.fillStyle = flakePat;
     pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
     pAlbCtx.save();
-    pAlbCtx.globalAlpha = 0.32;
+    pAlbCtx.globalAlpha = 0.30;
     pAlbCtx.translate(173, 291);
     pAlbCtx.fillStyle = flakePat;
     pAlbCtx.fillRect(-512, -512, PAINT_SIZE + 512, PAINT_SIZE + 512);
     pAlbCtx.restore();
   }
   const depthGrad = pAlbCtx.createLinearGradient(0, 0, PAINT_SIZE, PAINT_SIZE);
-  depthGrad.addColorStop(0, 'rgba(18,128,84,0.045)');
-  depthGrad.addColorStop(0.5, 'rgba(3,54,38,0.06)');
-  depthGrad.addColorStop(1, 'rgba(16,120,78,0.045)');
+  depthGrad.addColorStop(0, 'rgba(14,104,68,0.04)');
+  depthGrad.addColorStop(0.5, 'rgba(2,42,30,0.06)');
+  depthGrad.addColorStop(1, 'rgba(12,96,64,0.04)');
   pAlbCtx.fillStyle = depthGrad;
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const paintAlbedoMap = reg(
@@ -301,9 +301,9 @@ export function createProceduralTextures(
       }
     }
   }
-  const paintNormalMap = rgbaToNormal(pfData, SMALL_NORMAL, SMALL_NORMAL, 0.28, 6, 6);
+  const paintNormalMap = rgbaToNormal(pfData, SMALL_NORMAL, SMALL_NORMAL, 0.24, 6, 6);
 
-  // Fast direct smooth orange-peel clearcoat normal (sinusoidal multi-wave + subtle dimples, zero radial gradients!)
+  // Fast direct smooth orange-peel clearcoat normal
   const ccData = new Uint8ClampedArray(SMALL_NORMAL * SMALL_NORMAL * 4);
   const ccFreq1 = (Math.PI * 2 * 14) / SMALL_NORMAL;
   const ccFreq2 = (Math.PI * 2 * 23) / SMALL_NORMAL;
@@ -320,7 +320,7 @@ export function createProceduralTextures(
       ccData[(row + x) << 2] = v;
     }
   }
-  const paintClearcoatNormalMap = rgbaToNormal(ccData, SMALL_NORMAL, SMALL_NORMAL, 0.14, 5, 5);
+  const paintClearcoatNormalMap = rgbaToNormal(ccData, SMALL_NORMAL, SMALL_NORMAL, 0.10, 5, 5);
 
   const [pRghC, pRghCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
   const [pMetC, pMetCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
@@ -330,16 +330,16 @@ export function createProceduralTextures(
   const prd = pRghImg.data;
   const pmd = pMetImg.data;
   for (let i = 0; i < prd.length; i += 4) {
-    prd[i] = prd[i + 1] = prd[i + 2] = 74;
+    prd[i] = prd[i + 1] = prd[i + 2] = 104;
     prd[i + 3] = 255;
-    pmd[i] = pmd[i + 1] = pmd[i + 2] = 188;
+    pmd[i] = pmd[i + 1] = pmd[i + 2] = 172;
     pmd[i + 3] = 255;
   }
   for (let i = 0; i < 3200; i++) {
     const px = (rng() * SMALL_NORMAL) | 0;
     const py = (rng() * SMALL_NORMAL) | 0;
-    const rv = 56 + ((rng() * 40) | 0);
-    const mv = 168 + ((rng() * 56) | 0);
+    const rv = 90 + ((rng() * 38) | 0);
+    const mv = 152 + ((rng() * 52) | 0);
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const idx = (((py + dy) % SMALL_NORMAL) * SMALL_NORMAL + ((px + dx) % SMALL_NORMAL)) << 2;

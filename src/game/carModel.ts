@@ -53,7 +53,7 @@ const ARCH_RADIUS = 0.394;
 const AXLE_F_Z = 1.43;
 const AXLE_R_Z = -1.43;
 const Z_MIN = -2.36;
-const Z_MAX = 2.40;
+const Z_MAX = 2.44;
 // Corner-wrap transition stations where the straight side flanks blend C1-smoothly into front/rear bumpers
 const Z_SIDE_F = 1.92;
 const Z_SIDE_R = -1.92;
@@ -76,19 +76,19 @@ function preparePbrGeo<T extends THREE.BufferGeometry>(geo: T, needTangents = fa
 
 // === Single-Source-of-Truth Body Envelope Functions ===
 function bodyHalfWidthAt(z: number): number {
-  const base = 0.902;
-  const frontFlare = Math.exp(-(((z - AXLE_F_Z) / 0.68) ** 2)) * 0.048;
-  const rearFlare = Math.exp(-(((z - AXLE_R_Z) / 0.74) ** 2)) * 0.064;
-  const waist = Math.exp(-((z / 0.52) ** 2)) * 0.030;
+  const base = 0.896;
+  const frontFlare = Math.exp(-(((z - AXLE_F_Z) / 0.64) ** 2)) * 0.046;
+  const rearFlare = Math.exp(-(((z - AXLE_R_Z) / 0.72) ** 2)) * 0.064;
+  const waist = Math.exp(-((z / 0.52) ** 2)) * 0.026;
   // Gentle planform taper toward nose and tail while keeping full wheel-arch coverage
-  const fT = smoothstep(1.76, Z_SIDE_F, z) * 0.022;
+  const fT = smoothstep(1.78, Z_SIDE_F, z) * 0.020;
   const rT = smoothstep(-1.74, Z_SIDE_R, z) * 0.020;
   return Math.max(0.70, base + frontFlare + rearFlare - waist - fT - rT);
 }
 
 function bodyBeltYAt(z: number): number {
   if (z >= 0.72) {
-    const t = smoothstep(0.72, 2.38, z);
+    const t = smoothstep(0.72, 2.42, z);
     return 0.888 - t * 0.092 - Math.pow(t, 2.15) * 0.078;
   }
   if (z <= -1.02) {
@@ -110,7 +110,7 @@ function bodyBottomYAt(z: number): number {
     y = Math.max(y, WHEEL_RADIUS + Math.sqrt(Math.max(0, ARCH_RADIUS * ARCH_RADIUS - dR * dR)) * 0.992);
   }
   if (z > 1.72) {
-    y = Math.max(y, 0.244 + smoothstep(1.72, Z_MAX, z) * 0.004);
+    y = Math.max(y, 0.244 + smoothstep(1.72, Z_MAX, z) * 0.006);
   }
   if (z < -1.86) {
     y = Math.max(y, 0.168 + smoothstep(-1.86, Z_MIN, z) * 0.082);
@@ -118,19 +118,23 @@ function bodyBottomYAt(z: number): number {
   return y;
 }
 
-// Vertical section shaping: crown, shoulder tuck-in, lower rocker undercut & muscular wheel-arch lips
+// Vertical section shaping: crown, progressive shoulder tumblehome, lower rocker undercut & muscular wheel-arch lips
 function sideSectionOffset(z: number, v: number): number {
-  const crown = Math.sin(v * Math.PI * 0.88) * 0.038;
-  const shoulderIn = v > 0.70 ? Math.pow((v - 0.70) / 0.30, 1.75) * 0.105 : 0;
+  const frontZone = smoothstep(0.72, 1.24, z);
+  const rearZone = smoothstep(-0.82, -1.32, z);
+  const crown = Math.sin(v * Math.PI * 0.88) * (0.032 - frontZone * 0.012);
+  // Keep full coupe tumblehome mid-door while preserving sculpted M4 fender haunches over front & rear arches
+  const shoulderAmt = lerp(0.100, 0.048, frontZone) - rearZone * 0.036;
+  const shoulderIn = v > 0.68 ? Math.pow((v - 0.68) / 0.32, 1.75) * shoulderAmt : 0;
 
   const inMid = smoothstep(-1.32, -0.92, z) * (1 - smoothstep(0.92, 1.32, z));
   // Lower rocker undercut stays strictly inside the mid-door sill zone so wheel-arch lips remain planted
   const lowerUndercut = (v < 0.28 ? Math.pow((0.28 - v) / 0.28, 1.50) * 0.034 : 0) * inMid;
-  const crease = Math.exp(-(((v - 0.56) / 0.075) ** 2)) * 0.016 * inMid;
+  const crease = Math.exp(-(((v - 0.56) / 0.075) ** 2)) * 0.015 * inMid;
   const lowerScoop = Math.exp(-(((v - 0.22) / 0.07) ** 2)) * -0.012 * inMid;
 
-  const fLip = Math.exp(-(((z - AXLE_F_Z) / 0.58) ** 2)) * smoothstep(0.0, 0.34, 1 - v) * 0.024;
-  const rLip = Math.exp(-(((z - AXLE_R_Z) / 0.62) ** 2)) * smoothstep(0.0, 0.34, 1 - v) * 0.036;
+  const fLip = Math.exp(-(((z - AXLE_F_Z) / 0.56) ** 2)) * smoothstep(0.0, 0.34, 1 - v) * 0.018;
+  const rLip = Math.exp(-(((z - AXLE_R_Z) / 0.62) ** 2)) * smoothstep(0.0, 0.34, 1 - v) * 0.032;
   return crown + crease + lowerScoop + fLip + rLip - shoulderIn - lowerUndercut;
 }
 
@@ -163,52 +167,52 @@ function frontCornerPlan(side: 1 | -1, t: number, v: number, withRecesses = fals
   const ang = t * (Math.PI * 0.5);
   const sa = Math.sin(ang);
   const ca = Math.cos(ang);
-  // Planted wide G82 M4 front track & sculpted corner planform
+  // Planted wide G82 M4 front track & sculpted outward-projecting corner planform
   const xMag = wEdge * Math.pow(sa, 0.74);
   const topY = lerp(bodyBeltYAt(Z_MAX) + 0.006, bodyBeltYAt(Z_SIDE_F), Math.pow(t, 1.35));
-  const botY = lerp(0.248, bodyBottomYAt(Z_SIDE_F), Math.pow(t, 1.4));
+  const botY = lerp(0.250, bodyBottomYAt(Z_SIDE_F), Math.pow(t, 1.4));
   const yApprox = lerp(botY, topY, v);
 
-  // Confident sculpted front profile: lower splitter lip & nose brow lean smoothly into hood/grille
-  const chinForward = (1 - v) * 0.016 * (1 - t * t * 0.5);
-  const upperSweep = v > 0.62 ? Math.pow((v - 0.62) / 0.38, 1.35) * 0.032 : 0;
-  const centerSpine = Math.exp(-((xMag / 0.09) ** 2)) * smoothstep(0.20, 0.85, v) * 0.014;
-  // Muscular sculpted G82 bumper cheeks outside the twin kidneys
+  // Confident outward-projecting G82 front profile: proud shark-nose prow & clean lower splitter lip
+  const chinForward = (1 - v) * 0.024 * (1 - t * t * 0.40);
+  const upperSweep = v > 0.68 ? Math.pow((v - 0.68) / 0.32, 1.35) * 0.018 : 0;
+  const centerSpine = Math.exp(-((xMag / 0.14) ** 2)) * smoothstep(0.15, 0.90, v) * 0.036;
+  // Muscular sculpted G82 bumper cheeks supporting outer corners cleanly behind the leading center apex
   const cheekFlare =
-    Math.exp(-(((xMag - 0.42) / 0.11) ** 2)) *
-    Math.exp(-(((yApprox - 0.52) / 0.15) ** 2)) *
-    0.022;
+    Math.exp(-(((xMag - 0.44) / 0.12) ** 2)) *
+    Math.exp(-(((yApprox - 0.50) / 0.15) ** 2)) *
+    0.016;
   const zNose = Z_MAX + chinForward + centerSpine - upperSweep + cheekFlare * (1 - t * t * 0.4);
-  let z = Z_SIDE_F + (zNose - Z_SIDE_F) * Math.pow(ca, 0.72);
+  let z = Z_SIDE_F + (zNose - Z_SIDE_F) * Math.pow(ca, 0.80);
   let x = side * xMag;
 
   if (withRecesses && t < 0.96) {
-    // 1. Twin Vertical M4 Kidney Grille Pockets (leaving solid painted center nose bridge |x| < 0.047)
+    // 1. Twin Vertical M4 Kidney Grille Pockets (leaving solid forward-projecting center nose bridge |x| < 0.047)
     const kX = smoothstep(0.047, 0.068, xMag) * (1 - smoothstep(0.322, 0.350, xMag));
-    const kTopY = 0.680 - Math.abs(xMag - 0.194) * 0.08;
-    const kY = smoothstep(0.352, 0.374, yApprox) * (1 - smoothstep(kTopY - 0.022, kTopY, yApprox));
-    const kidneyPocket = kX * kY * 0.082;
+    const kTopY = 0.684 - Math.abs(xMag - 0.194) * 0.08;
+    const kY = smoothstep(0.358, 0.380, yApprox) * (1 - smoothstep(kTopY - 0.022, kTopY, yApprox));
+    const kidneyPocket = kX * kY * 0.064;
 
     // 2. Wrap-Around BMW Laserlight Headlight Pockets (matched 1:1 with headlightBandAt so ZERO green clips lens!)
     const { midY: hlMidY, halfH: hlHalfH } = headlightBandAt(xMag);
     const hlInSpan = smoothstep(0.342, 0.365, xMag) * (1 - smoothstep(0.808, 0.836, xMag));
     const hlDistY = Math.abs(yApprox - hlMidY);
     const hlYMask = 1 - smoothstep(hlHalfH * 1.02, hlHalfH + 0.024, hlDistY);
-    const headlightPocket = hlInSpan * hlYMask * 0.074;
+    const headlightPocket = hlInSpan * hlYMask * 0.072;
 
     // 3. Outer Corner Vertical/Trapezoidal Brake Air-Curtain Intake Pockets
     const sX = smoothstep(0.455, 0.486, xMag) * (1 - smoothstep(0.735, 0.768, xMag));
-    const sY = smoothstep(0.282, 0.304, yApprox) * (1 - smoothstep(0.460, 0.484, yApprox));
-    const sidePocket = sX * sY * 0.058;
+    const sY = smoothstep(0.286, 0.308, yApprox) * (1 - smoothstep(0.464, 0.486, yApprox));
+    const sidePocket = sX * sY * 0.056;
 
     // 4. Lower Center Radiator / Intercooler Chin Opening
     const lX = 1 - smoothstep(0.275, 0.310, xMag);
-    const lY = smoothstep(0.252, 0.266, yApprox) * (1 - smoothstep(0.308, 0.326, yApprox));
-    const lowerPocket = lX * lY * 0.058;
+    const lY = smoothstep(0.254, 0.268, yApprox) * (1 - smoothstep(0.310, 0.326, yApprox));
+    const lowerPocket = lX * lY * 0.056;
 
     const totalRecess = Math.max(kidneyPocket, headlightPocket, sidePocket, lowerPocket);
     if (totalRecess > 0) {
-      // Push along outward surface direction around curved corners so pockets recess deeper than inserted parts
+      // Push along outward surface direction around curved corners so pockets recess cleanly behind inserted parts
       const nxOut = Math.sin(ang) * 0.48;
       const nzOut = Math.cos(ang);
       const nLen = Math.hypot(nxOut, nzOut) || 1;
@@ -245,7 +249,7 @@ function fasciaSurfaceAt(isFront: boolean, x: number, y: number): { x: number; y
     ? lerp(bodyBeltYAt(Z_MAX) + 0.006, bodyBeltYAt(Z_SIDE_F), Math.pow(tApprox, 1.35))
     : lerp(bodyBeltYAt(Z_MIN) + 0.020, bodyBeltYAt(Z_SIDE_R), Math.pow(tApprox, 1.25));
   const botY = isFront
-    ? lerp(0.248, bodyBottomYAt(Z_SIDE_F), Math.pow(tApprox, 1.4))
+    ? lerp(0.250, bodyBottomYAt(Z_SIDE_F), Math.pow(tApprox, 1.4))
     : lerp(0.175, bodyBottomYAt(Z_SIDE_R), Math.pow(tApprox, 1.4));
   const v = clamp((y - botY) / Math.max(0.05, topY - botY), 0, 1);
   const wEdge = bodyHalfWidthAt(zRef) + sideSectionOffset(zRef, v);
@@ -399,7 +403,7 @@ function buildContinuousBodyShell(): THREE.BufferGeometry {
     z: number;
     u: number;
   }
-  const nCornerF = 56; // Dense front bumper sampling for crisp sculpted kidney/headlight/intake recesses
+  const nCornerF = 60; // Dense front bumper sampling for crisp symmetric kidney/headlight/intake recesses
   const nCornerR = 24;
   const nSide = 68;
   const totalU = nCornerF * 2 + nCornerR * 2 + nSide * 2;
@@ -409,7 +413,7 @@ function buildContinuousBodyShell(): THREE.BufferGeometry {
 
   const frontTopY = (t: number) =>
     lerp(bodyBeltYAt(Z_MAX) + 0.006, bodyBeltYAt(Z_SIDE_F), Math.pow(t, 1.35));
-  const frontBotY = (t: number) => lerp(0.248, bodyBottomYAt(Z_SIDE_F), Math.pow(t, 1.4));
+  const frontBotY = (t: number) => lerp(0.250, bodyBottomYAt(Z_SIDE_F), Math.pow(t, 1.4));
   const rearTopY = (t: number) =>
     lerp(bodyBeltYAt(Z_MIN) + 0.020, bodyBeltYAt(Z_SIDE_R), Math.pow(t, 1.25));
   const rearBotY = (t: number) => lerp(0.175, bodyBottomYAt(Z_SIDE_R), Math.pow(t, 1.4));
@@ -531,11 +535,11 @@ function buildContinuousBodyShell(): THREE.BufferGeometry {
   return preparePbrGeo(geo, true);
 }
 
-// Rolled inward structural wheel-arch flange (gives fenders genuine 6.5cm sheet-metal thickness!)
+// Rolled inward structural wheel-arch flange (gives fenders genuine 5.6cm sheet-metal thickness!)
 function buildArchReturnLip(wz: number, side: 1 | -1): THREE.BufferGeometry {
   const segsU = 34;
   const segsV = 3;
-  const lipDepth = 0.068;
+  const lipDepth = 0.056;
   return buildSurface(
     segsU,
     segsV,
@@ -893,7 +897,7 @@ function buildWheel(
       const py = pos.getY(k);
       const r = Math.hypot(px, py);
       const t = clamp((r - innerR) / (outerR - innerR), 0, 1);
-      const bulge = Math.sin(t * Math.PI) * 0.011;
+      const bulge = Math.sin(t * Math.PI) * 0.007;
       pos.setZ(k, bulge);
       const maxD = radius;
       uv.setXY(k, 0.5 + px / (maxD * 2), 0.5 + py / (maxD * 2));
@@ -1071,24 +1075,24 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   root.add(chassis);
 
   // === Hero Solid Automotive Metallic Paint: Isle of Man Green Metallic ===
-  // Calibrated for thick, clean clearcoat with zero purple grazing iridescence artifacts
+  // Calibrated for rich metallic depth and controlled silky clearcoat without blinding white sun hotspots
   const bodyGreenMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.paintAlbedoMap,
     normalMap: textures.paintNormalMap,
-    normalScale: new THREE.Vector2(0.05, 0.05),
+    normalScale: new THREE.Vector2(0.045, 0.045),
     clearcoatNormalMap: textures.paintClearcoatNormalMap,
-    clearcoatNormalScale: new THREE.Vector2(0.026, 0.026),
+    clearcoatNormalScale: new THREE.Vector2(0.018, 0.018),
     roughnessMap: textures.paintRoughnessMap,
     metalnessMap: textures.paintMetalnessMap,
     aoMap: textures.paintAoMap,
-    aoMapIntensity: 0.62,
-    metalness: 0.48,
-    roughness: 1.0, // multiplied by paintRoughnessMap (~0.24..0.36)
-    clearcoat: 0.68,
-    clearcoatRoughness: 0.115,
+    aoMapIntensity: 0.68,
+    metalness: 0.42,
+    roughness: 1.0, // multiplied by paintRoughnessMap (~0.36..0.49)
+    clearcoat: 0.46,
+    clearcoatRoughness: 0.21,
     iridescence: 0.0,
-    envMapIntensity: 0.52,
+    envMapIntensity: 0.36,
   });
 
   // === High-Res 2×2 Twill Carbon Fiber PBR ===
@@ -1096,23 +1100,23 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     color: 0xffffff,
     map: textures.carbonMap,
     normalMap: textures.carbonNormalMap,
-    normalScale: new THREE.Vector2(0.58, 0.58),
+    normalScale: new THREE.Vector2(0.55, 0.55),
     roughnessMap: textures.carbonRoughnessMap,
     aoMap: textures.carbonAoMap,
-    aoMapIntensity: 0.72,
+    aoMapIntensity: 0.74,
     bumpMap: textures.carbonBumpMap,
-    bumpScale: 0.0025,
-    metalness: 0.26,
-    roughness: 0.80,
-    clearcoat: 0.68,
-    clearcoatRoughness: 0.105,
-    envMapIntensity: 0.58,
+    bumpScale: 0.0022,
+    metalness: 0.24,
+    roughness: 0.82,
+    clearcoat: 0.48,
+    clearcoatRoughness: 0.20,
+    envMapIntensity: 0.38,
   });
 
   const matteBlackMat = new THREE.MeshStandardMaterial({
     color: 0x0a0d11,
-    roughness: 0.80,
-    metalness: 0.14,
+    roughness: 0.84,
+    metalness: 0.10,
   });
 
   const headlinerMat = new THREE.MeshStandardMaterial({
@@ -1123,27 +1127,27 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   const fritMat = new THREE.MeshStandardMaterial({
     color: 0x040608,
-    roughness: 0.38,
-    metalness: 0.12,
+    roughness: 0.44,
+    metalness: 0.10,
   });
 
   const honeycombMat = new THREE.MeshStandardMaterial({
     map: textures.honeycombMap,
     normalMap: textures.honeycombNormal,
-    normalScale: new THREE.Vector2(1.6, 1.6),
+    normalScale: new THREE.Vector2(1.5, 1.5),
     roughnessMap: textures.honeycombRoughness,
     color: 0xffffff,
     roughness: 0.86,
-    metalness: 0.28,
+    metalness: 0.24,
   });
 
   const glossBlackMat = new THREE.MeshPhysicalMaterial({
     color: 0x07090d,
-    roughness: 0.18,
-    metalness: 0.52,
-    clearcoat: 0.62,
-    clearcoatRoughness: 0.10,
-    envMapIntensity: 0.62,
+    roughness: 0.26,
+    metalness: 0.38,
+    clearcoat: 0.44,
+    clearcoatRoughness: 0.18,
+    envMapIntensity: 0.38,
   });
 
   const seamMat = new THREE.MeshStandardMaterial({
@@ -1153,41 +1157,41 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   });
 
   // === Premium Dark Smoke-Tinted Automotive Glass (Dielectric IOR 1.52, Neutral Deep Charcoal!) ===
-  // Deep factory privacy tint eliminates bright blue seat/sky bleed-through while keeping crisp reflections
+  // Controlled clearcoat prevents white sky mirror glare while keeping crisp showroom reflections
   const glassMaterial = new THREE.MeshPhysicalMaterial({
     color: 0x080b10,
     metalness: 0.02,
-    roughness: 0.065,
+    roughness: 0.11,
     ior: 1.52,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.055,
+    clearcoat: 0.50,
+    clearcoatRoughness: 0.12,
     transparent: true,
     opacity: 0.94,
-    envMapIntensity: 0.48,
+    envMapIntensity: 0.34,
     depthWrite: true,
   });
 
   const windshieldMaterial = new THREE.MeshPhysicalMaterial({
     color: 0x0a0f15,
     metalness: 0.02,
-    roughness: 0.060,
+    roughness: 0.10,
     ior: 1.52,
-    clearcoat: 0.85,
-    clearcoatRoughness: 0.052,
+    clearcoat: 0.50,
+    clearcoatRoughness: 0.11,
     transparent: true,
     opacity: 0.88,
-    envMapIntensity: 0.50,
+    envMapIntensity: 0.35,
     depthWrite: true,
   });
 
-  // Realistic dark silvered automotive wing-mirror glass (never flat light-blue/invisible!)
+  // Realistic dark silvered automotive wing-mirror glass
   const mirrorGlassMat = new THREE.MeshPhysicalMaterial({
     color: 0x18232f,
-    metalness: 0.94,
-    roughness: 0.06,
-    clearcoat: 0.88,
-    clearcoatRoughness: 0.045,
-    envMapIntensity: 0.82,
+    metalness: 0.90,
+    roughness: 0.10,
+    clearcoat: 0.55,
+    clearcoatRoughness: 0.10,
+    envMapIntensity: 0.54,
   });
 
   const exhaustChromeMat = new THREE.MeshPhysicalMaterial({
@@ -1196,10 +1200,10 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     normalMap: textures.brushedMetalNormal,
     normalScale: new THREE.Vector2(0.28, 0.28),
     roughnessMap: textures.brushedMetalRoughness,
-    metalness: 0.94,
-    roughness: 0.44,
+    metalness: 0.90,
+    roughness: 0.40,
     anisotropy: 0.65,
-    envMapIntensity: 0.86,
+    envMapIntensity: 0.52,
   });
 
   const wheelSpokeMat = new THREE.MeshPhysicalMaterial({
@@ -1207,77 +1211,80 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     normalMap: textures.brushedMetalNormal,
     normalScale: new THREE.Vector2(0.18, 0.18),
     roughnessMap: textures.brushedMetalRoughness,
-    roughness: 0.46,
-    metalness: 0.92,
-    clearcoat: 0.32,
-    clearcoatRoughness: 0.24,
-    envMapIntensity: 0.78,
+    roughness: 0.48,
+    metalness: 0.85,
+    clearcoat: 0.22,
+    clearcoatRoughness: 0.28,
+    envMapIntensity: 0.44,
   });
   const wheelSheenMat = new THREE.MeshPhysicalMaterial({
     color: 0x929ca9,
     map: textures.brushedMetalMap,
     normalMap: textures.brushedMetalNormal,
     normalScale: new THREE.Vector2(0.22, 0.22),
-    roughness: 0.24,
-    metalness: 0.94,
+    roughness: 0.30,
+    metalness: 0.88,
     anisotropy: 0.7,
-    envMapIntensity: 0.86,
+    envMapIntensity: 0.48,
   });
-  const lugMat = new THREE.MeshStandardMaterial({ color: 0xc2cad6, roughness: 0.24, metalness: 0.95 });
+  const lugMat = new THREE.MeshStandardMaterial({ color: 0xb8c0cc, roughness: 0.30, metalness: 0.90, envMapIntensity: 0.55 });
   const tireTreadMat = new THREE.MeshStandardMaterial({
-    color: 0xbcbfc5,
+    color: 0x8f949c,
     map: textures.tireTreadMap,
     normalMap: textures.tireTreadNormal,
     normalScale: new THREE.Vector2(1.4, 1.4),
     roughnessMap: textures.tireTreadRoughness,
-    roughness: 0.96,
+    roughness: 0.95,
     metalness: 0.02,
+    envMapIntensity: 0.22,
   });
   const tireSidewallMat = new THREE.MeshStandardMaterial({
-    color: 0xb4b8be,
+    color: 0x888d95,
     map: textures.tireSidewallMap,
     normalMap: textures.tireSidewallNormal,
     normalScale: new THREE.Vector2(1.15, 1.15),
-    roughness: 0.92,
+    roughness: 0.93,
     metalness: 0.02,
+    envMapIntensity: 0.22,
   });
   const caliperMat = new THREE.MeshPhysicalMaterial({
     color: 0xdca428,
-    roughness: 0.24,
-    metalness: 0.72,
-    clearcoat: 0.78,
-    clearcoatRoughness: 0.10,
+    roughness: 0.28,
+    metalness: 0.68,
+    clearcoat: 0.45,
+    clearcoatRoughness: 0.20,
+    envMapIntensity: 0.42,
   });
 
   const paintMaterials = [bodyGreenMat];
 
   // === 1. Sealed Underbody Structural Chassis, Full Wheel-Arch Liners & Rolled Fender Lips ===
-  // Raised flat structural underbody tucked completely above front splitter & inside arch back-walls
+  // Raised structural underbody tucked cleanly above front splitter & inside arch back-walls
   const floorPan = new THREE.Mesh(new THREE.BoxGeometry(1.02, 0.040, 3.40), matteBlackMat);
   floorPan.position.set(0, 0.246, -0.08);
   floorPan.castShadow = true;
   floorPan.receiveShadow = true;
   chassis.add(floorPan);
 
-  // Solid dark inner structural tub filling engine bay, cabin sills & rear trunk cavity cleanly above floorPan
-  const innerTub = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.38, 3.40), headlinerMat);
+  // Solid dark inner structural tub filling engine bay, cabin sills & rear trunk cavity with full front-steer clearance
+  const innerTub = new THREE.Mesh(new THREE.BoxGeometry(0.90, 0.38, 3.40), headlinerMat);
   innerTub.position.set(0, 0.44, -0.02);
   chassis.add(innerTub);
 
   // Under-hood & front bumper internal radiator dark backing core + sealed lower front undertray
-  const frontBulkhead = new THREE.Mesh(new THREE.BoxGeometry(1.12, 0.30, 0.92), headlinerMat);
+  const frontBulkhead = new THREE.Mesh(new THREE.BoxGeometry(0.88, 0.30, 0.92), headlinerMat);
   frontBulkhead.position.set(0, 0.44, 1.50);
   chassis.add(frontBulkhead);
 
-  const radiatorCore = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.34, 0.24), matteBlackMat);
-  radiatorCore.position.set(0, 0.46, 2.08);
+  const radiatorCore = new THREE.Mesh(new THREE.BoxGeometry(0.98, 0.34, 0.24), matteBlackMat);
+  radiatorCore.position.set(0, 0.46, 2.12);
   chassis.add(radiatorCore);
 
-  const frontUndertray = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.022, 0.44), matteBlackMat);
-  frontUndertray.position.set(0, 0.242, 2.04);
+  const frontUndertray = new THREE.Mesh(new THREE.BoxGeometry(0.96, 0.022, 0.48), matteBlackMat);
+  frontUndertray.position.set(0, 0.244, 2.09);
   chassis.add(frontUndertray);
 
-  const rearBulkhead = new THREE.Mesh(new THREE.BoxGeometry(1.14, 0.40, 0.72), headlinerMat);
+  const rearBulkhead = new THREE.Mesh(new THREE.BoxGeometry(1.06, 0.40, 0.72), headlinerMat);
   rearBulkhead.position.set(0, 0.48, -1.48);
   chassis.add(rearBulkhead);
 
@@ -1300,8 +1307,8 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   // Full-depth wheel-arch liners sealing from inner tub out behind rolled fender return lips
   for (const [wz, innerX, outerX] of [
-    [AXLE_F_Z, 0.52, 0.920],
-    [AXLE_R_Z, 0.52, 0.940],
+    [AXLE_F_Z, 0.46, 0.916],
+    [AXLE_R_Z, 0.52, 0.950],
   ] as const) {
     const linerLen = outerX - innerX;
     const midX = (innerX + outerX) * 0.5;
@@ -1352,9 +1359,9 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     const skShape = new THREE.Shape();
     skShape.moveTo(-1.02, 0);
     skShape.lineTo(1.02, 0);
-    skShape.lineTo(1.02, 0.044);
-    skShape.quadraticCurveTo(0.45, 0.032, -0.78, 0.044);
-    skShape.lineTo(-1.02, 0.088);
+    skShape.lineTo(1.02, 0.048);
+    skShape.quadraticCurveTo(0.45, 0.034, -0.78, 0.046);
+    skShape.lineTo(-1.02, 0.090);
     skShape.closePath();
 
     const skGeo = new THREE.ExtrudeGeometry(skShape, {
@@ -1367,7 +1374,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     skGeo.rotateY(-Math.PI / 2);
     const outerTargetX = side * (sideSurfaceX(0.0, 0.145) + 0.014);
     const skirt = new THREE.Mesh(skGeo, glossBlackMat);
-    skirt.position.set(side > 0 ? outerTargetX : outerTargetX + 0.115, 0.142, 0);
+    skirt.position.set(side > 0 ? outerTargetX : outerTargetX + 0.115, 0.136, 0);
     skirt.castShadow = true;
     skirt.receiveShadow = true;
     chassis.add(skirt);
@@ -1379,7 +1386,12 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   bodyShell.receiveShadow = true;
   chassis.add(bodyShell);
 
-  // Seamless upper fender shoulder decks meeting hood/trunk/window belt cleanly (no protruding ears past Z_SIDE_F!)
+  const hoodHalfWAtZ = (zVal: number) => {
+    const f = clamp((zVal - 0.71) / (Z_SIDE_F - 0.71), 0, 1);
+    return 0.712 + Math.sin(f * Math.PI) * 0.020 - smoothstep(1.45, Z_SIDE_F, zVal) * 0.016;
+  };
+
+  // Seamless upper fender shoulder decks flanking the sleek bonnet without overlap or shelf steps
   for (const side of [-1, 1] as const) {
     const fenderTop = buildSurface(
       56,
@@ -1387,13 +1399,14 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
       (u, v) => {
         const z = lerp(-2.06, Z_SIDE_F, u);
         const outerX = sideSurfaceX(z, bodyBeltYAt(z));
-        const innerX = z > 0.72
-          ? Math.min(outerX - 0.025, 0.73 - smoothstep(0.72, Z_SIDE_F, z) * 0.12)
-          : z < -1.16
+        const frontBlend = smoothstep(0.66, 0.78, z);
+        const rearInner = z < -1.16
           ? Math.min(outerX - 0.025, 0.71 - smoothstep(-1.16, -2.06, z) * 0.11)
           : outerX - 0.145;
+        const frontInner = Math.min(outerX - 0.025, hoodHalfWAtZ(z) - 0.008);
+        const innerX = lerp(rearInner, frontInner, frontBlend);
         const x = side * lerp(outerX, innerX, v);
-        const y = bodyBeltYAt(z) + Math.sin(v * Math.PI * 0.65) * 0.017;
+        const y = bodyBeltYAt(z) + Math.sin(v * Math.PI * 0.72) * 0.014;
         return { x, y, z };
       },
       side === 1,
@@ -1413,11 +1426,13 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
         const t = u;
         const outer = frontCornerPlan(side, t, 1.0, false);
         const outerY = lerp(bodyBeltYAt(Z_MAX) + 0.006, bodyBeltYAt(Z_SIDE_F), Math.pow(t, 1.35));
-        const tuckZ = v * 0.042 * (1 - t * 0.35);
-        const tuckX = v * lerp(0.092, 0.120, Math.pow(t, 2)) * Math.sin(t * Math.PI * 0.5);
-        const x = outer.x - side * tuckX;
-        const z = outer.z - tuckZ;
-        const fenderBlendY = Math.sin(v * Math.PI * 0.65) * 0.017 * Math.pow(t, 2.2);
+        const cornerWrap = smoothstep(0.42, 1.0, t);
+        const targetInnerX = hoodHalfWAtZ(Z_SIDE_F) - 0.008;
+        const noseInnerX = Math.max(0, Math.abs(outer.x) - 0.095 * Math.sin(t * Math.PI * 0.5));
+        const x = side * lerp(Math.abs(outer.x), lerp(noseInnerX, targetInnerX, cornerWrap), v);
+        const targetInnerZ = lerp(outer.z - 0.042 * (1 - t * 0.35), Z_SIDE_F, smoothstep(0.60, 1.0, t));
+        const z = lerp(outer.z, targetInnerZ, v);
+        const fenderBlendY = Math.sin(v * Math.PI * 0.72) * 0.014 * Math.pow(t, 1.8);
         const noseUnderY = -v * 0.010 * (1 - Math.pow(t, 1.8));
         const y = outerY + fenderBlendY + noseUnderY;
         return { x, y, z };
@@ -1503,40 +1518,42 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     }
   }
 
-  // === 3. Solid Sculpted Isle of Man Green Hood (Twin Power Domes + Thickness Lip + Sealed Extractor Vents) ===
+  // === 3. Solid Sculpted Isle of Man Green Hood (Sleek Proportions, Twin Power Domes & Fender Shutline) ===
   const hoodTopAt = (u: number, v: number) => {
     // v runs +X -> -X so (+u = +Z) x (+v = -X) gives outward +Y normals in buildThickLoftPanel
     const nx = (0.5 - v) * 2;
     const absX = Math.abs(nx);
     const side: 1 | -1 = nx >= 0 ? 1 : -1;
-    // Match frontCornerPlan(v=1) seamlessly across the entire width so hood caps bumper with clean shutline!
-    const tFront = clamp(absX, 0, 0.99);
+    // Span leading edge cleanly across kidney grilles & inner-to-mid headlights so front fenders flank the bonnet symmetrically
+    const tFront = clamp(absX * 0.54, 0, 0.54);
     const fpFront = frontCornerPlan(side, tFront, 1.0, false);
     const zFrontEdge = fpFront.z - 0.006;
     const z = lerp(0.71, zFrontEdge, u);
     let x: number;
     if (z <= Z_SIDE_F) {
-      x = nx * (bodyHalfWidthAt(z) - 0.098);
+      x = nx * hoodHalfWAtZ(z);
     } else {
       const fBlend = clamp((z - Z_SIDE_F) / Math.max(0.02, zFrontEdge - Z_SIDE_F), 0, 1);
-      const sideW = bodyHalfWidthAt(Z_SIDE_F) - 0.098;
+      const sideW = hoodHalfWAtZ(Z_SIDE_F);
       x = nx * lerp(sideW, Math.max(0.01, Math.abs(fpFront.x) / Math.max(0.01, absX)), fBlend);
     }
     const baseBeltY = bodyBeltYAt(z);
-    // Exact bumper top height at leading edge + gentle forward nose bevel so front emblem reads clearly from front & 3/4 views
     const bumperEdgeY = lerp(bodyBeltYAt(Z_MAX) + 0.006, bodyBeltYAt(Z_SIDE_F) + 0.008, Math.pow(tFront, 1.35));
-    const rearHoodY = baseBeltY + 0.036 - absX * absX * 0.044;
-    const noseRamp = smoothstep(0.86, 1.0, u) * 0.012 * (1 - absX * 0.55);
-    let y = lerp(rearHoodY, bumperEdgeY - absX * absX * 0.006, Math.pow(u, 2.2)) - noseRamp * 0.72;
-    const dome = Math.exp(-(((absX - 0.25) / 0.15) ** 2)) * smoothstep(0.06, 0.85, u) * (1 - smoothstep(0.84, 1.0, u)) * 0.030;
-    const centerGroove = Math.exp(-((absX / 0.075) ** 2)) * 0.010 * smoothstep(0.28, 0.70, u) * (1 - smoothstep(0.74, 0.88, u));
-    const shoulderCrease = Math.exp(-(((absX - 0.68) / 0.09) ** 2)) * 0.012 * (1 - u * 0.35);
+    // Flush side edge alignment with fenderTop (baseBeltY + 0.011) all along the bonnet-to-fender shutline
+    const flushSideY = baseBeltY + 0.011;
+    const centerCrown = (1 - absX * absX) * 0.024 * (1 - smoothstep(0.70, 1.0, u) * 0.75);
+    const noseBlend = smoothstep(0.76, 1.0, u);
+    const noseRamp = smoothstep(0.86, 1.0, u) * 0.010 * (1 - absX * 0.55);
+    let y = lerp(flushSideY + centerCrown, bumperEdgeY - absX * absX * 0.004, noseBlend) - noseRamp * 0.65;
+    const dome = Math.exp(-(((absX - 0.28) / 0.16) ** 2)) * smoothstep(0.06, 0.85, u) * (1 - smoothstep(0.84, 1.0, u)) * 0.024;
+    const centerGroove = Math.exp(-((absX / 0.08) ** 2)) * 0.009 * smoothstep(0.28, 0.70, u) * (1 - smoothstep(0.74, 0.88, u));
+    const shoulderCrease = Math.exp(-(((absX - 0.72) / 0.09) ** 2)) * 0.007 * (1 - u * 0.35);
     y += dome + shoulderCrease - centerGroove;
 
-    if (u > 0.38 && u < 0.76 && absX > 0.16 && absX < 0.32) {
+    if (u > 0.38 && u < 0.76 && absX > 0.18 && absX < 0.34) {
       const vz = Math.sin(((u - 0.38) / 0.38) * Math.PI);
-      const vx = Math.sin(((absX - 0.16) / 0.16) * Math.PI);
-      y -= vz * vx * 0.018;
+      const vx = Math.sin(((absX - 0.18) / 0.16) * Math.PI);
+      y -= vz * vx * 0.015;
     }
     return { x, y, z };
   };
@@ -1551,7 +1568,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     const ventPts: THREE.Vector3[] = [];
     for (let k = 0; k <= 6; k++) {
       const u = lerp(0.45, 0.73, k / 6);
-      const p = hoodTopAt(u, 0.5 + side * 0.12);
+      const p = hoodTopAt(u, 0.5 + side * 0.13);
       ventPts.push(new THREE.Vector3(p.x, p.y - 0.004, p.z));
     }
     chassis.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(ventPts), 10, 0.0045, 5, false), seamMat));
@@ -1561,7 +1578,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   const hoodSeamPts: THREE.Vector3[] = [];
   for (let i = -10; i <= 10; i++) {
     const nx = i / 10;
-    hoodSeamPts.push(new THREE.Vector3(nx * 0.68, bodyBeltYAt(0.72) + 0.016 - nx * nx * 0.040, 0.718));
+    hoodSeamPts.push(new THREE.Vector3(nx * 0.70, bodyBeltYAt(0.72) + 0.015 - nx * nx * 0.028, 0.718));
   }
   chassis.add(new THREE.Mesh(new THREE.TubeGeometry(new THREE.CatmullRomCurve3(hoodSeamPts), 20, 0.003, 4, false), seamMat));
 
@@ -2310,11 +2327,11 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   // === 9. Integrated 3D Sculpted Front Splitter, Deep Pocketed Air Intakes & Twin M4 Kidney Grilles ===
   const splitterShape = new THREE.Shape();
-  splitterShape.moveTo(-0.87, -0.14);
-  splitterShape.quadraticCurveTo(-0.65, 0.20, 0, 0.254);
-  splitterShape.quadraticCurveTo(0.65, 0.20, 0.87, -0.14);
-  splitterShape.lineTo(0.83, -0.22);
-  splitterShape.lineTo(-0.83, -0.22);
+  splitterShape.moveTo(-0.88, -0.14);
+  splitterShape.quadraticCurveTo(-0.65, 0.21, 0, 0.275);
+  splitterShape.quadraticCurveTo(0.65, 0.21, 0.88, -0.14);
+  splitterShape.lineTo(0.84, -0.24);
+  splitterShape.lineTo(-0.84, -0.24);
   splitterShape.closePath();
   const splitterGeo = new THREE.ExtrudeGeometry(splitterShape, {
     depth: 0.020,
@@ -2325,19 +2342,19 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   });
   splitterGeo.rotateX(Math.PI / 2);
   const splitter = new THREE.Mesh(splitterGeo, glossBlackMat);
-  splitter.position.set(0, 0.246, 2.180);
+  splitter.position.set(0, 0.248, 2.210);
   splitter.castShadow = true;
   chassis.add(splitter);
 
   for (const side of [-1, 1] as const) {
-    // Corner aero splitter flick hugging elevated bottom bumper edge cleanly
-    const flick = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.036, 0.11), glossBlackMat);
-    flick.position.set(side * 0.77, 0.246, 2.105);
+    // Corner aero splitter flick hugging elevated outer bumper corner cleanly
+    const flick = new THREE.Mesh(new THREE.BoxGeometry(0.15, 0.034, 0.12), glossBlackMat);
+    flick.position.set(side * 0.77, 0.248, 2.135);
     flick.rotation.y = side * -0.50;
     chassis.add(flick);
 
-    // Outer corner brake-cooling air intake recessed deeply into molded bumper pocket (strictly CCW winding on both sides!)
-    const tPos = fasciaSurfaceAt(true, side * 0.60, 0.382);
+    // Outer corner brake-cooling air intake recessed & framed flush along outward-sculpted bumper cheek
+    const tPos = fasciaSurfaceAt(true, side * 0.60, 0.386);
     const outerPts: [number, number][] = [
       [-0.135, -0.092],
       [0.120, -0.088],
@@ -2366,7 +2383,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     trapShape.holes.push(holeTrap);
 
     const intakeGroup = new THREE.Group();
-    intakeGroup.position.set(tPos.x, tPos.y, tPos.z - 0.032);
+    intakeGroup.position.set(tPos.x, tPos.y, tPos.z - 0.024);
     intakeGroup.rotation.y = tPos.yaw;
 
     // Gloss-black molded intake surround frame bridging into recessed bumper wall
@@ -2408,43 +2425,43 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   }
 
   // Recessed Lower Center Radiator Dam neatly seated inside elevated lower bumper aperture above splitter
-  const lcPos = fasciaSurfaceAt(true, 0, 0.282);
+  const lcPos = fasciaSurfaceAt(true, 0, 0.286);
   const lowerCavity = new THREE.Mesh(new THREE.BoxGeometry(0.50, 0.052, 0.032), matteBlackMat);
-  lowerCavity.position.set(0, 0.282, lcPos.z - 0.040);
+  lowerCavity.position.set(0, 0.286, lcPos.z - 0.034);
   chassis.add(lowerCavity);
   const lowerHoneycomb = new THREE.Mesh(preparePbrGeo(new THREE.PlaneGeometry(0.48, 0.048)), honeycombMat);
-  lowerHoneycomb.position.set(0, 0.282, lcPos.z - 0.020);
+  lowerHoneycomb.position.set(0, 0.286, lcPos.z - 0.016);
   chassis.add(lowerHoneycomb);
   for (const sx of [-0.16, 0, 0.16]) {
     const strut = new THREE.Mesh(new THREE.BoxGeometry(0.018, 0.052, 0.024), glossBlackMat);
-    strut.position.set(sx, 0.282, lcPos.z - 0.014);
+    strut.position.set(sx, 0.286, lcPos.z - 0.010);
     chassis.add(strut);
   }
 
   // === Iconic Tall Vertical Twin Kidney Grilles Integrated & Curvature-Aligned Inside Molded Bumper Pockets ===
   for (const side of [-1, 1] as const) {
-    const kPos = fasciaSurfaceAt(true, side * 0.194, 0.516);
+    const kPos = fasciaSurfaceAt(true, side * 0.194, 0.520);
     const kGroup = new THREE.Group();
-    // Use exact tangent yaw (kPos.yaw) so outer frame sits flush along the curved front bumper!
-    kGroup.position.set(kPos.x, kPos.y, kPos.z - 0.038);
+    // Use exact tangent yaw (kPos.yaw) and proud seating so kidneys project confidently with the front prow
+    kGroup.position.set(kPos.x, kPos.y, kPos.z - 0.026);
     kGroup.rotation.order = 'YXZ';
     kGroup.rotation.y = kPos.yaw;
     kGroup.rotation.x = -0.07;
 
     const frameShape = new THREE.Shape();
-    frameShape.moveTo(-0.128, 0.144);
-    frameShape.quadraticCurveTo(0, 0.165, 0.128, 0.144);
-    frameShape.lineTo(0.134, -0.106);
-    frameShape.quadraticCurveTo(0.088, -0.146, 0, -0.152);
-    frameShape.quadraticCurveTo(-0.088, -0.146, -0.134, -0.106);
+    frameShape.moveTo(-0.128, 0.146);
+    frameShape.quadraticCurveTo(0, 0.168, 0.128, 0.146);
+    frameShape.lineTo(0.134, -0.110);
+    frameShape.quadraticCurveTo(0.088, -0.152, 0, -0.158);
+    frameShape.quadraticCurveTo(-0.088, -0.152, -0.134, -0.110);
     frameShape.closePath();
 
     const holePath = new THREE.Path();
-    holePath.moveTo(-0.108, 0.124);
-    holePath.quadraticCurveTo(0, 0.142, 0.108, 0.124);
-    holePath.lineTo(0.114, -0.088);
-    holePath.quadraticCurveTo(0.072, -0.124, 0, -0.130);
-    holePath.quadraticCurveTo(-0.072, -0.124, -0.114, -0.088);
+    holePath.moveTo(-0.108, 0.126);
+    holePath.quadraticCurveTo(0, 0.144, 0.108, 0.126);
+    holePath.lineTo(0.114, -0.092);
+    holePath.quadraticCurveTo(0.072, -0.128, 0, -0.134);
+    holePath.quadraticCurveTo(-0.072, -0.128, -0.114, -0.092);
     holePath.closePath();
     frameShape.holes.push(holePath);
 
@@ -2464,12 +2481,12 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
     // Explicit CCW backing shape so +Z face points outward on both left & right kidneys
     const backShape = new THREE.Shape();
-    backShape.moveTo(0, -0.130);
-    backShape.quadraticCurveTo(0.072, -0.124, 0.114, -0.088);
-    backShape.lineTo(0.108, 0.124);
-    backShape.quadraticCurveTo(0, 0.142, -0.108, 0.124);
-    backShape.lineTo(-0.114, -0.088);
-    backShape.quadraticCurveTo(-0.072, -0.124, 0, -0.130);
+    backShape.moveTo(0, -0.134);
+    backShape.quadraticCurveTo(0.072, -0.128, 0.114, -0.092);
+    backShape.lineTo(0.108, 0.126);
+    backShape.quadraticCurveTo(0, 0.144, -0.108, 0.126);
+    backShape.lineTo(-0.114, -0.092);
+    backShape.quadraticCurveTo(-0.072, -0.128, 0, -0.134);
     backShape.closePath();
     const backing = new THREE.Mesh(
       preparePbrGeo(new THREE.ShapeGeometry(backShape)),
@@ -2479,7 +2496,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     kGroup.add(backing);
 
     // Recessed structural horizontal carrier bars behind vertical slats
-    for (const hy of [-0.042, 0.042]) {
+    for (const hy of [-0.044, 0.044]) {
       const hBar = new THREE.Mesh(new THREE.BoxGeometry(0.214, 0.013, 0.016), matteBlackMat);
       hBar.position.set(0, hy, 0.006);
       kGroup.add(hBar);
@@ -2490,7 +2507,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
       const uSlat = (vIdx - 3) / 3; // -1 .. +1
       const sx = uSlat * 0.090;
       const archFactor = 1 - uSlat * uSlat * 0.24;
-      const slatH = 0.200 + archFactor * 0.046;
+      const slatH = 0.206 + archFactor * 0.048;
       const slatZ = 0.018 + archFactor * 0.007;
       const slat = new THREE.Mesh(new THREE.BoxGeometry(0.011, slatH, 0.028), glossBlackMat);
       slat.position.set(sx, 0.002, slatZ);
@@ -2502,24 +2519,24 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
         new THREE.PlaneGeometry(0.084, 0.024),
         new THREE.MeshStandardMaterial({ map: textures.m4Badge, roughness: 0.24, metalness: 0.50 }),
       );
-      badge.position.set(0.032, 0.076, 0.036);
+      badge.position.set(0.032, 0.078, 0.036);
       kGroup.add(badge);
     }
     chassis.add(kGroup);
   }
 
   // Compact recessed center license plate below the twin kidneys so kidneys & center bridge stay cleanly framed
-  const platePos = fasciaSurfaceAt(true, 0, 0.336);
-  const plateHolder = new THREE.Mesh(new THREE.BoxGeometry(0.264, 0.050, 0.012), glossBlackMat);
-  plateHolder.position.set(0, 0.336, platePos.z + 0.001);
+  const platePos = fasciaSurfaceAt(true, 0, 0.340);
+  const plateHolder = new THREE.Mesh(new THREE.BoxGeometry(0.264, 0.048, 0.012), glossBlackMat);
+  plateHolder.position.set(0, 0.340, platePos.z + 0.002);
   plateHolder.rotation.x = -0.05;
   chassis.add(plateHolder);
 
   const frontPlate = new THREE.Mesh(
-    new THREE.PlaneGeometry(0.250, 0.042),
+    new THREE.PlaneGeometry(0.250, 0.040),
     new THREE.MeshStandardMaterial({ map: textures.licensePlate, roughness: 0.38, metalness: 0.12 }),
   );
-  frontPlate.position.set(0, 0.336, platePos.z + 0.008);
+  frontPlate.position.set(0, 0.340, platePos.z + 0.009);
   frontPlate.rotation.x = -0.05;
   chassis.add(frontPlate);
 
@@ -2624,12 +2641,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   for (const side of [-1, 1] as const) {
     // Dark recessed optics backing spanning full headlight aperture behind clear lens (zero green bleed!)
-    const housingGeo = buildSurface(
-      20,
-      8,
-      (u, v) => headlightPointAt(side, u, v, -0.024),
-      side === -1,
-    );
+    const housingGeo = buildSurface(20, 8, (u, v) => headlightPointAt(side, u, v, -0.024), side === -1);
     chassis.add(new THREE.Mesh(housingGeo, headlightOpticsMat));
 
     // Flush outer clear polycarbonate cover aligned cleanly with the surrounding fender/bumper surface
@@ -2662,7 +2674,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   const makeHeadlightBeam = (x: number) => {
     const spot = new THREE.SpotLight(0xedf4ff, 0, 105, Math.PI * 0.21, 0.55, 1.3);
-    spot.position.set(x, 0.65, 2.38);
+    spot.position.set(x, 0.65, 2.42);
     spot.target.position.set(x * 0.35, 0.02, 28);
     chassis.add(spot);
     chassis.add(spot.target);
@@ -2867,24 +2879,24 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   }
 
   // === 12. Precision-Aligned Staggered Forged 826M Mesh Wheels (Flush G82 Arch Fitment!) ===
-  const fl = buildWheel(WHEEL_RADIUS, 0.275, 1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
-  fl.steerPivot.position.set(0.772, WHEEL_RADIUS, AXLE_F_Z);
+  const fl = buildWheel(WHEEL_RADIUS, 0.264, 1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
+  fl.steerPivot.position.set(0.746, WHEEL_RADIUS, AXLE_F_Z);
   root.add(fl.steerPivot);
 
-  const fr = buildWheel(WHEEL_RADIUS, 0.275, -1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
-  fr.steerPivot.position.set(-0.772, WHEEL_RADIUS, AXLE_F_Z);
+  const fr = buildWheel(WHEEL_RADIUS, 0.264, -1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
+  fr.steerPivot.position.set(-0.746, WHEEL_RADIUS, AXLE_F_Z);
   root.add(fr.steerPivot);
 
-  const rl = buildWheel(WHEEL_RADIUS, 0.305, 1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
-  rl.steerPivot.position.set(0.782, WHEEL_RADIUS, AXLE_R_Z);
+  const rl = buildWheel(WHEEL_RADIUS, 0.300, 1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
+  rl.steerPivot.position.set(0.776, WHEEL_RADIUS, AXLE_R_Z);
   root.add(rl.steerPivot);
 
-  const rr = buildWheel(WHEEL_RADIUS, 0.305, -1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
-  rr.steerPivot.position.set(-0.782, WHEEL_RADIUS, AXLE_R_Z);
+  const rr = buildWheel(WHEEL_RADIUS, 0.300, -1, textures, wheelSpokeMat, wheelSheenMat, lugMat, tireTreadMat, tireSidewallMat, caliperMat);
+  rr.steerPivot.position.set(-0.776, WHEEL_RADIUS, AXLE_R_Z);
   root.add(rr.steerPivot);
 
   // Soft Grounded Contact Shadow directly beneath tires & rocker skirts
-  const shadowGeo = new THREE.PlaneGeometry(2.62, 5.48);
+  const shadowGeo = new THREE.PlaneGeometry(2.58, 5.48);
   shadowGeo.rotateX(-Math.PI / 2);
   const contactShadowMesh = new THREE.Mesh(
     shadowGeo,
@@ -2901,7 +2913,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   root.add(contactShadowMesh);
 
   // Localized per-wheel contact AO ovals hugging each tire contact patch on asphalt
-  const tireAoGeo = new THREE.PlaneGeometry(0.46, 0.74);
+  const tireAoGeo = new THREE.PlaneGeometry(0.34, 0.70);
   tireAoGeo.rotateX(-Math.PI / 2);
   const tireAoMat = new THREE.MeshBasicMaterial({
     map: textures.contactShadow,
@@ -3115,10 +3127,10 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     setWetness: (wet: number) => {
       const w = clamp(wet, 0, 1);
       for (const m of paintMaterials) {
-        m.clearcoatRoughness = 0.115 - w * 0.065;
-        m.envMapIntensity = 0.52 + w * 0.24;
+        m.clearcoatRoughness = 0.21 - w * 0.10;
+        m.envMapIntensity = 0.36 + w * 0.20;
       }
-      carbonMaterial.clearcoatRoughness = 0.105 - w * 0.055;
+      carbonMaterial.clearcoatRoughness = 0.20 - w * 0.08;
     },
   };
 }

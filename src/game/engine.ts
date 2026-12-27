@@ -133,7 +133,7 @@ export class FujiGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.90;
+    this.renderer.toneMappingExposure = 0.92;
     const maxDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 1.25 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -159,7 +159,7 @@ export class FujiGameEngine {
     // Step 1: Studio Environment Reflection Baseline
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.72;
+    this.scene.environmentIntensity = 0.38;
     pmrem.dispose();
     this.callbacks.onLoadProgress?.(14, 'Generating automotive & world textures');
     await nextTick();
@@ -210,7 +210,7 @@ export class FujiGameEngine {
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.042, 0.24, 1.68);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.032, 0.20, 1.85);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
 
