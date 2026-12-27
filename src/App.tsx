@@ -70,27 +70,43 @@ export default function App() {
     setLoadPercent(2);
     setLoadStage('Loading 3D renderer');
 
-    import('./game/engine').then(({ FujiGameEngine }) => {
-      if (cancelled) return;
-      const engine = new FujiGameEngine(mount, {
-        onHudUpdate: (snapshot) => setHud(snapshot),
-        onPhaseChange: (nextPhase) => setPhase(nextPhase),
-        onConfigChange: (partial) => setConfig((prev) => ({ ...prev, ...partial })),
-        onWorldReady: (points, lengthM) => {
-          setMinimapPoints(points);
-          setTrackLengthM(lengthM);
-        },
-        onLoadProgress: (percent, stage) => {
+    let retryTimer: number | null = null;
+    const loadEngine = (attempt: number) => {
+      import('./game/engine')
+        .then(({ FujiGameEngine }) => {
           if (cancelled) return;
-          setLoadPercent(percent);
-          setLoadStage(stage);
-        },
-      });
-      engineRef.current = engine;
-    });
+          const engine = new FujiGameEngine(mount, {
+            onHudUpdate: (snapshot) => setHud(snapshot),
+            onPhaseChange: (nextPhase) => setPhase(nextPhase),
+            onConfigChange: (partial) => setConfig((prev) => ({ ...prev, ...partial })),
+            onWorldReady: (points, lengthM) => {
+              setMinimapPoints(points);
+              setTrackLengthM(lengthM);
+            },
+            onLoadProgress: (percent, stage) => {
+              if (cancelled) return;
+              setLoadPercent(percent);
+              setLoadStage(stage);
+            },
+          });
+          engineRef.current = engine;
+        })
+        .catch(() => {
+          if (cancelled) return;
+          if (attempt < 3) {
+            setLoadStage('Reconnecting 3D engine');
+            retryTimer = window.setTimeout(() => loadEngine(attempt + 1), 600 * (attempt + 1));
+          } else {
+            setLoadStage('Unable to load 3D engine — please refresh');
+          }
+        });
+    };
+
+    loadEngine(0);
 
     return () => {
       cancelled = true;
+      if (retryTimer !== null) window.clearTimeout(retryTimer);
       engineRef.current?.dispose();
       engineRef.current = null;
     };

@@ -514,55 +514,72 @@ export function createProceduralTextures(
   const leatherRoughness = reg(configureTexture(new THREE.CanvasTexture(ltR), aniso, false, 3, 3));
   const leatherAo = reg(configureTexture(new THREE.CanvasTexture(ltA), aniso, false, 3, 3));
 
-  // 2. BMW Roundel Emblem
-  const [rC, rCtx] = makeCanvas(256, 256);
-  rCtx.clearRect(0, 0, 256, 256);
+  // 2. High-Resolution Circular Motorsport Emblem (Crisp Metallic Ring + Quadrant Core)
+  const [rC, rCtx] = makeCanvas(512, 512);
+  rCtx.clearRect(0, 0, 512, 512);
+  // Outer machined chrome ring
+  const ringGrad = rCtx.createLinearGradient(0, 0, 512, 512);
+  ringGrad.addColorStop(0, '#eef3f9');
+  ringGrad.addColorStop(0.5, '#b9c4d2');
+  ringGrad.addColorStop(1, '#e6ecf4');
   rCtx.beginPath();
-  rCtx.arc(128, 128, 122, 0, Math.PI * 2);
-  rCtx.fillStyle = '#dce2ea';
+  rCtx.arc(256, 256, 246, 0, Math.PI * 2);
+  rCtx.fillStyle = ringGrad;
   rCtx.fill();
+
+  // Outer bevel shadow
   rCtx.beginPath();
-  rCtx.arc(128, 128, 112, 0, Math.PI * 2);
-  rCtx.fillStyle = '#0c0e12';
+  rCtx.arc(256, 256, 232, 0, Math.PI * 2);
+  rCtx.fillStyle = '#0a0c10';
   rCtx.fill();
+
+  // Subtle radial motorsport ticks inside black ring
+  rCtx.save();
+  rCtx.translate(256, 256);
+  for (let i = 0; i < 24; i++) {
+    rCtx.rotate((Math.PI * 2) / 24);
+    rCtx.fillStyle = i % 6 === 0 ? 'rgba(226,232,240,0.45)' : 'rgba(148,163,184,0.16)';
+    rCtx.fillRect(-2, -218, 4, i % 6 === 0 ? 18 : 10);
+  }
+  rCtx.restore();
+
+  // Inner metallic separator ring
   rCtx.beginPath();
-  rCtx.arc(128, 128, 72, 0, Math.PI * 2);
-  rCtx.fillStyle = '#ffffff';
+  rCtx.arc(256, 256, 152, 0, Math.PI * 2);
+  rCtx.fillStyle = '#d8e0ea';
   rCtx.fill();
-  // Quadrants
+
+  // Quadrant core
   rCtx.save();
   rCtx.beginPath();
-  rCtx.arc(128, 128, 66, 0, Math.PI * 2);
+  rCtx.arc(256, 256, 140, 0, Math.PI * 2);
   rCtx.clip();
-  rCtx.fillStyle = '#0072c6';
-  rCtx.fillRect(0, 0, 128, 128);
-  rCtx.fillRect(128, 128, 128, 128);
+  rCtx.fillStyle = '#0074cc';
+  rCtx.fillRect(0, 0, 256, 256);
+  rCtx.fillRect(256, 256, 256, 256);
   rCtx.fillStyle = '#f8fafc';
-  rCtx.fillRect(128, 0, 128, 128);
-  rCtx.fillRect(0, 128, 128, 128);
-  rCtx.restore();
-  // Subtle cross lines & specular
-  rCtx.strokeStyle = '#c8d0dc';
-  rCtx.lineWidth = 4;
+  rCtx.fillRect(256, 0, 256, 256);
+  rCtx.fillRect(0, 256, 256, 256);
+
+  // Crisp metallic cross divider
+  rCtx.strokeStyle = '#cbd5e1';
+  rCtx.lineWidth = 7;
   rCtx.beginPath();
-  rCtx.moveTo(62, 128);
-  rCtx.lineTo(194, 128);
-  rCtx.moveTo(128, 62);
-  rCtx.lineTo(128, 194);
+  rCtx.moveTo(116, 256);
+  rCtx.lineTo(396, 256);
+  rCtx.moveTo(256, 116);
+  rCtx.lineTo(256, 396);
   rCtx.stroke();
-  rCtx.fillStyle = '#e8edf4';
-  rCtx.font = 'bold 28px Arial, sans-serif';
-  rCtx.textAlign = 'center';
-  rCtx.textBaseline = 'middle';
-  rCtx.save();
-  rCtx.translate(128, 128);
-  rCtx.rotate(-0.6);
-  rCtx.fillText('B', 0, -91);
-  rCtx.rotate(0.6);
-  rCtx.fillText('M', 0, -91);
-  rCtx.rotate(0.6);
-  rCtx.fillText('W', 0, -91);
+
+  // Subtle top-left glass enamel sheen
+  const sheenGrad = rCtx.createLinearGradient(116, 116, 396, 396);
+  sheenGrad.addColorStop(0, 'rgba(255,255,255,0.18)');
+  sheenGrad.addColorStop(0.45, 'rgba(255,255,255,0.03)');
+  sheenGrad.addColorStop(1, 'rgba(0,0,0,0.08)');
+  rCtx.fillStyle = sheenGrad;
+  rCtx.fillRect(116, 116, 280, 280);
   rCtx.restore();
+
   const bmwRoundel = reg(
     configureTexture(new THREE.CanvasTexture(rC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
