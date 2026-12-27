@@ -2307,49 +2307,136 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   });
 
   for (const side of [-1, 1] as const) {
-    const mZ = 0.56;
-    const mY = 0.892;
-    const mDoorX = side * (sideSurfaceX(mZ, mY - 0.01) - 0.008);
-    const mirrorAssembly = new THREE.Group();
-    mirrorAssembly.position.set(mDoorX, mY, mZ);
+    // 8a. Solid parametric mirror sail base molded 1:1 to the exact side-window A-pillar corner,
+    //     convex tumblehome glass curve, and lower door shoulder beltline (zero gaps from any angle!)
+    const V_TOP = 0.31;
+    const sailSegsU = 10;
+    const sailSegsV = 12;
+    const sailPt = (su: number, sv: number, isOuter: boolean) => {
+      const v = sv * V_TOP;
+      // Front edge rides right inside the A-pillar/Shadowline seal (u = 1.0 + tiny forward tuck)
+      const uFront = 1.0;
+      // Rear edge curves smoothly forward as it climbs to meet the A-pillar apex cleanly
+      const uRear = lerp(0.892, 0.992, Math.pow(sv, 0.85));
+      const u = lerp(uRear, uFront, su);
+      // Taper gently toward the glass along rear edge & apex, prouder at stalk mounting face
+      const edgeTaper = smoothstep(0.0, 0.32, su) * (1 - smoothstep(0.72, 1.0, sv) * 0.65);
+      const bulge = isOuter ? 0.011 + edgeTaper * 0.008 : -0.011;
+      const p = sideGlassPointAt(side, u, v, bulge);
+      let x = p.x;
+      let y = p.y;
+      let z = p.z + (su > 0.85 ? (su - 0.85) * 0.06 : 0);
+      // Extend bottom skirt slightly downward onto the curved door shoulder so zero crack appears below the sail
+      if (sv < 0.22) {
+        const sk = 1 - sv / 0.22;
+        const dropY = sk * 0.022;
+        y -= dropY;
+        const shoulderX = sideSurfaceX(z, y);
+        if (isOuter) {
+          x = side * Math.max(Math.abs(x), shoulderX - 0.002);
+        } else {
+          x = side * Math.min(Math.abs(x), shoulderX - 0.024);
+        }
+      }
+      return { x, y, z };
+    };
 
-    // 8a. Flush triangular mounting base (sail) embedded cleanly into front door window corner
-    const sailShape = new THREE.Shape();
-    sailShape.moveTo(-0.088, -0.018);
-    sailShape.lineTo(0.115, -0.018);
-    sailShape.quadraticCurveTo(0.072, 0.048, -0.032, 0.088);
-    sailShape.quadraticCurveTo(-0.095, 0.072, -0.088, -0.018);
-    sailShape.closePath();
-    const sailGeo = new THREE.ExtrudeGeometry(sailShape, {
-      depth: 0.042,
-      bevelEnabled: true,
-      bevelSize: 0.008,
-      bevelThickness: 0.008,
-      bevelSegments: 2,
-    });
-    sailGeo.rotateY(side === 1 ? Math.PI / 2 : -Math.PI / 2);
-    const sailMesh = new THREE.Mesh(sailGeo, glossBlackMat);
-    sailMesh.position.set(side > 0 ? -0.022 : 0.022, 0.016, 0.02);
+    const sailPos: number[] = [];
+    const sailUvs: number[] = [];
+    const sailIdx: number[] = [];
+    const row = sailSegsU + 1;
+    const gridN = (sailSegsV + 1) * row;
+
+    for (let iv = 0; iv <= sailSegsV; iv++) {
+      const sv = iv / sailSegsV;
+      for (let iu = 0; iu <= sailSegsU; iu++) {
+        const su = iu / sailSegsU;
+        const p = sailPt(su, sv, true);
+        sailPos.push(p.x, p.y, p.z);
+        sailUvs.push(su, sv);
+      }
+    }
+    for (let iv = 0; iv <= sailSegsV; iv++) {
+      const sv = iv / sailSegsV;
+      for (let iu = 0; iu <= sailSegsU; iu++) {
+        const su = iu / sailSegsU;
+        const p = sailPt(su, sv, false);
+        sailPos.push(p.x, p.y, p.z);
+        sailUvs.push(su, sv);
+      }
+    }
+
+    for (let iv = 0; iv < sailSegsV; iv++) {
+      for (let iu = 0; iu < sailSegsU; iu++) {
+        const a = iv * row + iu;
+        const b = a + 1;
+        const c = a + row;
+        const d = c + 1;
+        const ai = a + gridN;
+        const bi = b + gridN;
+        const ci = c + gridN;
+        const di = d + gridN;
+        if (side === 1) {
+          sailIdx.push(a, b, c, b, d, c);
+          sailIdx.push(ai, ci, bi, bi, ci, di);
+        } else {
+          sailIdx.push(a, c, b, b, c, d);
+          sailIdx.push(ai, bi, ci, bi, di, ci);
+        }
+      }
+    }
+    const addSailWall = (o0: number, o1: number) => {
+      const i0 = o0 + gridN;
+      const i1 = o1 + gridN;
+      if (side === 1) sailIdx.push(o0, i0, o1, o1, i0, i1);
+      else sailIdx.push(o0, o1, i0, o1, i1, i0);
+    };
+    for (let iu = 0; iu < sailSegsU; iu++) addSailWall(iu + 1, iu);
+    for (let iu = 0; iu < sailSegsU; iu++) addSailWall(sailSegsV * row + iu, sailSegsV * row + iu + 1);
+    for (let iv = 0; iv < sailSegsV; iv++) addSailWall(iv * row, (iv + 1) * row);
+    for (let iv = 0; iv < sailSegsV; iv++) addSailWall((iv + 1) * row + sailSegsU, iv * row + sailSegsU);
+
+    const sailGeo = new THREE.BufferGeometry();
+    sailGeo.setAttribute('position', new THREE.Float32BufferAttribute(sailPos, 3));
+    sailGeo.setAttribute('uv', new THREE.Float32BufferAttribute(sailUvs, 2));
+    sailGeo.setIndex(sailIdx);
+    sailGeo.computeVertexNormals();
+    const sailMesh = new THREE.Mesh(preparePbrGeo(sailGeo, true), glossBlackMat);
     sailMesh.castShadow = true;
-    mirrorAssembly.add(sailMesh);
+    sailMesh.receiveShadow = true;
+    chassis.add(sailMesh);
 
-    // 8b. Sculpted twin-arm M aerodynamic stalk connecting sail seamlessly into mirror housing
+    // Compute exact anchor points right on the molded sail surface
+    const sailLowAnchor = sailPt(0.58, 0.20, true);
+    const sailHighAnchor = sailPt(0.68, 0.60, true);
+    const mirrorAssembly = new THREE.Group();
+    mirrorAssembly.position.set(sailLowAnchor.x, sailLowAnchor.y, sailLowAnchor.z);
+
+    // Local housing offset aligned tightly to the forward A-pillar sail corner
+    const hOffX = side * 0.068;
+    const hOffY = 0.036;
+    const hOffZ = -0.022;
+
+    // 8b. Sculpted twin-arm M aerodynamic stalk connecting deep inside sail seamlessly into mirror housing
     const lowerArmCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-side * 0.008, 0.018, 0.005),
-      new THREE.Vector3(side * 0.038, 0.026, -0.014),
-      new THREE.Vector3(side * 0.088, 0.038, -0.028),
+      new THREE.Vector3(-side * 0.012, 0.002, 0.004),
+      new THREE.Vector3(hOffX * 0.55, 0.010, hOffZ * 0.55),
+      new THREE.Vector3(hOffX + side * 0.022, hOffY - 0.014, hOffZ - 0.004),
     ]);
     const lowerArm = new THREE.Mesh(
-      buildSolidLoftPillar(lowerArmCurve, 0.026, 0.020, 0.014, 0.014, new THREE.Vector3(0, 1, 0), 10),
+      buildSolidLoftPillar(lowerArmCurve, 0.024, 0.019, 0.014, 0.013, new THREE.Vector3(0, 1, 0), 10),
       glossBlackMat,
     );
     lowerArm.castShadow = true;
     mirrorAssembly.add(lowerArm);
 
+    const hiLx = sailHighAnchor.x - sailLowAnchor.x;
+    const hiLy = sailHighAnchor.y - sailLowAnchor.y;
+    const hiLz = sailHighAnchor.z - sailLowAnchor.z;
     const upperHornCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(-side * 0.010, 0.072, 0.002),
-      new THREE.Vector3(side * 0.035, 0.082, -0.024),
-      new THREE.Vector3(side * 0.076, 0.088, -0.042),
+      new THREE.Vector3(hiLx - side * 0.012, hiLy, hiLz + 0.002),
+      new THREE.Vector3(lerp(hiLx, hOffX + side * 0.018, 0.52), lerp(hiLy, hOffY + 0.026, 0.55), lerp(hiLz, hOffZ - 0.010, 0.55)),
+      new THREE.Vector3(hOffX + side * 0.022, hOffY + 0.022, hOffZ - 0.014),
     ]);
     const upperHorn = new THREE.Mesh(
       buildSolidLoftPillar(upperHornCurve, 0.014, 0.012, 0.009, 0.009, new THREE.Vector3(0, 1, 0), 10),
@@ -2359,7 +2446,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
     // 8c. Smooth compound-curved aerodynamic carbon wing-mirror housing
     const housingGroup = new THREE.Group();
-    housingGroup.position.set(side * 0.048, 0.056, -0.002);
+    housingGroup.position.set(hOffX, hOffY, hOffZ);
     housingGroup.rotation.y = side * -0.14;
 
     const housing = new THREE.Mesh(buildMirrorHousingGeo(side), carbonMaterial);
