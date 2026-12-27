@@ -1665,29 +1665,6 @@ export function buildFujiWorld(
   let worldDisposed = false;
   let progressiveTimer = 0;
 
-  const mergeGeos = (geos: THREE.BufferGeometry[]): THREE.BufferGeometry => {
-    const posArr: number[] = [];
-    const normArr: number[] = [];
-    const uvArr: number[] = [];
-    for (const raw of geos) {
-      const g = raw.index ? raw.toNonIndexed() : raw;
-      const p = g.getAttribute('position');
-      const n = g.getAttribute('normal');
-      const uv = g.getAttribute('uv');
-      for (let i = 0; i < p.count; i++) {
-        posArr.push(p.getX(i), p.getY(i), p.getZ(i));
-        normArr.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
-        uvArr.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
-      }
-      if (g !== raw) g.dispose();
-    }
-    const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
-    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
-    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
-    return regGeo(merged);
-  };
-
   // Start gantry & banner stay in Stage 1 so the player immediately sees the starting line!
   const buildIslandAndVillage = () => {
   // === 6a. Lush Green Wooded Unoshima Island in Lake Kawaguchiko (Reflected cleanly beside Fuji!) ===
@@ -2016,341 +1993,1505 @@ export function buildFujiWorld(
 
   }; // end buildToriiAndLamps
 
+  // === 8. AAA Realistic Japanese Mountain Forest & Vegetation System ===
+  const windTimeUniforms: { value: number }[] = [];
+
+  // Shared vertex-color-preserving geometry merger (supports baked AO & bark tints!)
+  const mergeGeosColor = (geos: THREE.BufferGeometry[]): THREE.BufferGeometry => {
+    const posArr: number[] = [];
+    const normArr: number[] = [];
+    const uvArr: number[] = [];
+    const colArr: number[] = [];
+    for (const raw of geos) {
+      const g = raw.index ? raw.toNonIndexed() : raw;
+      const p = g.getAttribute('position');
+      const n = g.getAttribute('normal');
+      const uv = g.getAttribute('uv');
+      const c = g.getAttribute('color');
+      for (let i = 0; i < p.count; i++) {
+        posArr.push(p.getX(i), p.getY(i), p.getZ(i));
+        normArr.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
+        uvArr.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
+        colArr.push(c ? c.getX(i) : 1, c ? c.getY(i) : 1, c ? c.getZ(i) : 1);
+      }
+      if (g !== raw) g.dispose();
+    }
+    const merged = new THREE.BufferGeometry();
+    merged.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
+    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
+    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
+    merged.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
+    return regGeo(merged);
+  };
+
+  // Builds a genuinely tapered organic wood trunk or branch along a 3D CatmullRomCurve3
+  // Includes flared root buttresses at soil contact, subtle bark gnarl, continuous UVs & baked AO
+  const buildTaperedTube = (
+    curve: THREE.CatmullRomCurve3,
+    rStart: number,
+    rEnd: number,
+    tubularSegs: number,
+    radialSegs: number,
+    opts: {
+      rootFlare?: number;
+      rootLobes?: number;
+      gnarl?: number;
+      seed?: number;
+      uvU?: number;
+      uvVScale?: number;
+      colorStart?: [number, number, number];
+      colorEnd?: [number, number, number];
+    } = {},
+  ): THREE.BufferGeometry => {
+    const rootFlare = opts.rootFlare ?? 0;
+    const rootLobes = opts.rootLobes ?? 5;
+    const gnarl = opts.gnarl ?? 0.06;
+    const seed = opts.seed ?? 0;
+    const uvU = opts.uvU ?? 1;
+    const uvVScale = opts.uvVScale ?? 0.35;
+    const cStart = opts.colorStart ?? [0.58, 0.56, 0.52];
+    const cEnd = opts.colorEnd ?? [1.0, 0.98, 0.95];
+
+    const frames = curve.computeFrenetFrames(tubularSegs, false);
+    const arcLen = curve.getLength();
+    const pos: number[] = [];
+    const uv: number[] = [];
+    const col: number[] = [];
+    const idx: number[] = [];
+    const pt = new THREE.Vector3();
+    const vtx = new THREE.Vector3();
+
+    for (let i = 0; i <= tubularSegs; i++) {
+      const t = THREE.MathUtils.clamp(i / tubularSegs, 0, 1);
+      curve.getPointAt(t, pt);
+      const N = frames.normals[i];
+      const B = frames.binormals[i];
+      const baseR = rEnd + (rStart - rEnd) * Math.pow(Math.max(0, 1 - t), 0.92);
+      const flareEnv = rootFlare > 0 && t < 0.24 ? Math.pow(Math.max(0, 1 - t / 0.24), 2.0) : 0;
+
+      const cBlend = Math.pow(t, 0.55);
+      const cr = cStart[0] + (cEnd[0] - cStart[0]) * cBlend;
+      const cg = cStart[1] + (cEnd[1] - cStart[1]) * cBlend;
+      const cb = cStart[2] + (cEnd[2] - cStart[2]) * cBlend;
+
+      for (let j = 0; j <= radialSegs; j++) {
+        const u = j / radialSegs;
+        const theta = u * Math.PI * 2;
+        const lobe = flareEnv > 0
+          ? 0.55 + 0.45 * Math.sin(theta * rootLobes + seed * 3.1 + Math.sin(theta * 2.0 + seed) * 0.6)
+          : 0;
+        const barkWobble =
+          1 +
+          gnarl * (Math.sin(theta * 3 + t * 9.0 + seed) * 0.6 + Math.cos(theta * 5 - t * 6.5 + seed * 1.7) * 0.4);
+        const r = baseR * barkWobble + rootFlare * flareEnv * lobe;
+
+        const cosT = Math.cos(theta);
+        const sinT = Math.sin(theta);
+        vtx.copy(pt).addScaledVector(N, cosT * r).addScaledVector(B, sinT * r);
+        pos.push(vtx.x, vtx.y, vtx.z);
+        uv.push(u * uvU, t * arcLen * uvVScale);
+
+        // Darken root valleys, undersides of limbs, and apply faint mossy dampness at soil collar
+        const valleyAo = flareEnv > 0 ? 0.72 + 0.28 * lobe : 1.0;
+        const sideAo = 0.88 + 0.12 * (0.5 + 0.5 * (N.y * cosT + B.y * sinT));
+        const collarMoss = rootFlare > 0 && t < 0.26 ? Math.pow(Math.max(0, 1 - t / 0.26), 1.6) * 0.26 : 0;
+        const m = valleyAo * sideAo * (1 - collarMoss * 0.32);
+        col.push(
+          cr * m * (1 - collarMoss * 0.18),
+          cg * m * (1 + collarMoss * 0.16),
+          cb * m * (1 - collarMoss * 0.24),
+        );
+      }
+    }
+
+    const row = radialSegs + 1;
+    for (let i = 0; i < tubularSegs; i++) {
+      for (let j = 0; j < radialSegs; j++) {
+        const a = i * row + j;
+        const b = (i + 1) * row + j;
+        const c = (i + 1) * row + (j + 1);
+        const d = i * row + (j + 1);
+        idx.push(a, b, d, b, c, d);
+      }
+    }
+
+    const g = new THREE.BufferGeometry();
+    g.setAttribute('position', new THREE.Float32BufferAttribute(pos, 3));
+    g.setAttribute('uv', new THREE.Float32BufferAttribute(uv, 2));
+    g.setAttribute('color', new THREE.Float32BufferAttribute(col, 3));
+    g.setIndex(idx);
+    g.computeVertexNormals();
+    return g;
+  };
+
+  // Builds a gently arched/cupped 3D foliage spray pad (never a rigid flat billboard!)
+  // Stem base sits at (0, 0, 0) extending along +Z (forward), curving softly down/up & cupping sideways
+  const buildCurvedSpray = (
+    width: number,
+    length: number,
+    opts: {
+      droop?: number;
+      cup?: number;
+      twist?: number;
+      segX?: number;
+      segY?: number;
+      centered?: boolean;
+      innerAo?: number;
+      outerAo?: number;
+    } = {},
+  ): THREE.BufferGeometry => {
+    const segX = opts.segX ?? 2;
+    const segY = opts.segY ?? 3;
+    const droop = opts.droop ?? -0.22;
+    const cup = opts.cup ?? 0.22;
+    const twist = opts.twist ?? 0;
+    const centered = opts.centered ?? false;
+    const innerAo = opts.innerAo ?? 0.56;
+    const outerAo = opts.outerAo ?? 1.04;
+
+    const g = new THREE.PlaneGeometry(width, length, segX, segY);
+    const p = g.attributes.position as THREE.BufferAttribute;
+    const n = g.attributes.normal as THREE.BufferAttribute;
+    const cols = new Float32Array(p.count * 3);
+
+    for (let i = 0; i < p.count; i++) {
+      const lx = p.getX(i); // -width/2 .. +width/2
+      const ly = p.getY(i); // -length/2 .. +length/2 (UV y=0 bottom stem, UV y=1 tip)
+      const uNorm = THREE.MathUtils.clamp((lx / Math.max(0.001, width)) * 2, -1, 1); // -1..1
+      const vNorm = THREE.MathUtils.clamp(ly / Math.max(0.001, length) + 0.5, 0, 1); // 0 (stem) -> 1 (tip)
+
+      const forward = centered ? ly : vNorm * length;
+      const sideArch = -uNorm * uNorm * cup;
+      const longCurve = Math.sin(vNorm * Math.PI * 0.85) * Math.abs(droop) * 0.35 + Math.pow(vNorm, 1.75) * droop;
+      const tw = twist * vNorm;
+      const cosT = Math.cos(tw);
+      const sinT = Math.sin(tw);
+      const rawY = longCurve + sideArch;
+      const rx = lx * cosT - rawY * sinT;
+      const ry = lx * sinT + rawY * cosT;
+      p.setXYZ(i, rx, ry, forward);
+
+      // Soft outward-domed normal so foliage catches sky light volumetrically instead of sharp plane cuts!
+      const nx = uNorm * 0.36;
+      const ny = 0.86;
+      const nz = (vNorm - 0.35) * 0.34;
+      const invL = 1 / Math.hypot(nx, ny, nz);
+      n.setXYZ(i, nx * invL, ny * invL, nz * invL);
+
+      const radial = THREE.MathUtils.clamp(centered ? Math.min(1, Math.hypot(uNorm, (vNorm - 0.5) * 2)) : vNorm, 0, 1);
+      const ao = innerAo + (outerAo - innerAo) * Math.pow(radial, 0.72) * (0.94 + 0.06 * (1 - Math.abs(uNorm) * 0.4));
+      cols[i * 3] = ao;
+      cols[i * 3 + 1] = ao;
+      cols[i * 3 + 2] = ao * 0.98;
+    }
+    g.setAttribute('color', new THREE.BufferAttribute(cols, 3));
+    return g;
+  };
+
+  // Attaches subtle vertex wind sway + soft warm leaf translucency to PBR foliage materials
+  const enhanceFoliageMaterial = (
+    mat: THREE.MeshStandardMaterial,
+    windAmp: number,
+    windFreq: number,
+    swayBaseY: number,
+    swayHeight: number,
+    translucency = 0.22,
+  ): THREE.MeshStandardMaterial => {
+    const uTime = { value: 0 };
+    windTimeUniforms.push(uTime);
+    mat.customProgramCacheKey = () => 'foliage-sway-v1';
+    mat.onBeforeCompile = (shader) => {
+      shader.uniforms.uWindTime = uTime;
+      shader.uniforms.uWindAmp = { value: windAmp };
+      shader.uniforms.uWindFreq = { value: windFreq };
+      shader.uniforms.uSwayBase = { value: swayBaseY };
+      shader.uniforms.uSwayInvH = { value: 1 / Math.max(0.5, swayHeight) };
+      shader.uniforms.uTranslucency = { value: translucency };
+      shader.vertexShader =
+        `uniform float uWindTime;\nuniform float uWindAmp;\nuniform float uWindFreq;\nuniform float uSwayBase;\nuniform float uSwayInvH;\nvarying float vLeafHeight;\n` +
+        shader.vertexShader.replace(
+          '#include <begin_vertex>',
+          `#include <begin_vertex>
+          float wH = clamp((position.y - uSwayBase) * uSwayInvH, 0.0, 1.0);
+          vLeafHeight = wH;
+          #ifdef USE_INSTANCING
+            float instPhase = instanceMatrix[3][0] * 0.11 + instanceMatrix[3][2] * 0.13;
+          #else
+            float instPhase = 0.0;
+          #endif
+          float sway = sin(uWindTime * uWindFreq + instPhase + position.x * 0.45 + position.y * 0.22) * uWindAmp * wH * wH;
+          float flutter = cos(uWindTime * (uWindFreq * 1.9) + instPhase * 1.7 + position.z * 0.8) * (uWindAmp * 0.28) * wH;
+          transformed.x += sway;
+          transformed.z += flutter;`,
+        );
+      shader.fragmentShader =
+        `uniform float uTranslucency;\nvarying float vLeafHeight;\n` +
+        shader.fragmentShader.replace(
+          '#include <opaque_fragment>',
+          `// Gentle crown sky-fill lift & subtle backlit leaf warmth applied in linear space before fog & tonemapping
+          float crownLift = mix(0.90, 1.12, vLeafHeight);
+          outgoingLight *= crownLift;
+          outgoingLight += outgoingLight * (uTranslucency * vLeafHeight * 0.42);
+          #include <opaque_fragment>`,
+        );
+    };
+    return mat;
+  };
+
+  // Alpha-tested depth material so GPU tree shadows cast real dappled needle/leaf silhouettes!
+  const makeAlphaDepthMat = (map: THREE.Texture, alphaTest: number): THREE.MeshDepthMaterial => {
+    const dm = new THREE.MeshDepthMaterial({
+      depthPacking: THREE.RGBADepthPacking,
+      map,
+      alphaTest,
+      side: THREE.DoubleSide,
+    });
+    disposables.push(dm);
+    return dm;
+  };
+
+  // Shared volumetric crown shading helper: blends foliage normals radially from crown center & layers canopy AO
+  // Turns curved alpha sprays into coherent, soft sunlit 3D tree volumes from every viewing angle!
+  const applyCrownNormals = (
+    geo: THREE.BufferGeometry,
+    centerY: number,
+    blend: number,
+    minY: number,
+    maxY: number,
+    aoInner = 0.54,
+    aoOuter = 1.06,
+  ): void => {
+    const pos = geo.attributes.position as THREE.BufferAttribute;
+    const norm = geo.attributes.normal as THREE.BufferAttribute;
+    const col = geo.attributes.color as THREE.BufferAttribute | undefined;
+    const spanY = Math.max(1.0, maxY - minY);
+    for (let i = 0; i < pos.count; i++) {
+      const x = pos.getX(i);
+      const y = pos.getY(i);
+      const z = pos.getZ(i);
+      const dx = x;
+      const dy = (y - centerY) * 0.85 + 1.2;
+      const dz = z;
+      const len = Math.hypot(dx, dy, dz) || 1;
+      const rnx = dx / len;
+      const rny = dy / len;
+      const rnz = dz / len;
+      const onx = norm.getX(i);
+      const ony = norm.getY(i);
+      const onz = norm.getZ(i);
+      const nx = onx * (1 - blend) + rnx * blend;
+      const ny = ony * (1 - blend) + rny * blend;
+      const nz = onz * (1 - blend) + rnz * blend;
+      const nl = Math.hypot(nx, ny, nz) || 1;
+      norm.setXYZ(i, nx / nl, ny / nl, nz / nl);
+      if (col) {
+        const hNorm = THREE.MathUtils.clamp((y - minY) / spanY, 0, 1);
+        const rHoriz = Math.hypot(x, z);
+        const radialBoost = THREE.MathUtils.clamp(rHoriz / 4.2, 0, 1);
+        const crownAo = aoInner + (aoOuter - aoInner) * (0.58 * hNorm + 0.42 * radialBoost);
+        col.setXYZ(
+          i,
+          Math.min(1.18, col.getX(i) * crownAo),
+          Math.min(1.18, col.getY(i) * crownAo),
+          Math.min(1.14, col.getZ(i) * crownAo),
+        );
+      }
+    }
+    norm.needsUpdate = true;
+    if (col) col.needsUpdate = true;
+  };
+
+  // Ecological forest height stratification: grove age clustering + bell-curved sapling-to-giant mix + timberline taper
+  const computeForestScale = (
+    seedIdx: number,
+    rx: number,
+    rz: number,
+    y: number,
+    minScale: number,
+    maxScale: number,
+    timberlineStart = 30,
+  ): { scale: number; ageNorm: number } => {
+    const groveAge = fbm(rx * 0.0085 + 3.1, rz * 0.0085 - 1.7, 3);
+    const individual = Math.pow(Math.max(0, hash2(seedIdx, 9.9)), 1.35);
+    const giantBoost = hash2(seedIdx * 3.7, 14.3) > 0.87 ? 0.24 : 0;
+    const rawAge = THREE.MathUtils.clamp(groveAge * 0.50 + individual * 0.48 + giantBoost, 0, 1);
+    const timberline = y > timberlineStart
+      ? THREE.MathUtils.clamp(1.0 - (y - timberlineStart) / 68, 0.56, 1.0)
+      : 1.0;
+    const scale = (minScale + (maxScale - minScale) * rawAge) * timberline;
+    return { scale, ageNorm: rawAge };
+  };
+
+  // Shared bark & foliage PBR materials (full albedo + normal + linear roughness maps for tactile depth!)
   const trunkMat = regMat(
     new THREE.MeshStandardMaterial({
       map: textures.barkMap,
       normalMap: textures.barkNormal,
-      normalScale: new THREE.Vector2(1.55, 1.55),
-      roughness: 0.96,
+      normalScale: new THREE.Vector2(1.85, 1.85),
+      roughnessMap: textures.barkRoughness,
+      roughness: 1.0,
       metalness: 0.0,
-      envMapIntensity: 0.01,
+      vertexColors: true,
+      envMapIntensity: 0.09,
     }),
   );
 
-  // Volumetric Japanese Cedar canopy geometry (3 intersecting vertical bough planes + 2 horizontal whorl rings merged into 1 draw call!)
-  const cedarCardParts: THREE.BufferGeometry[] = [];
-  for (let k = 0; k < 3; k++) {
-    const p = new THREE.PlaneGeometry(8.8, 13.8);
-    p.rotateY((k * Math.PI) / 3);
-    p.translate(0, 7.8, 0);
-    cedarCardParts.push(p);
-  }
-  for (const [whorlY, whorlScale, rotOff] of [
-    [5.2, 7.4, 0.2],
-    [8.4, 5.4, 1.1],
-    [11.2, 3.4, 2.2],
-  ]) {
-    const wp = new THREE.PlaneGeometry(whorlScale, whorlScale);
-    wp.rotateX(-Math.PI * 0.5 + 0.14);
-    wp.rotateY(rotOff);
-    wp.translate(0, whorlY, 0);
-    cedarCardParts.push(wp);
-  }
-  const cedarVolGeo = mergeGeos(cedarCardParts);
-  for (const cg of cedarCardParts) cg.dispose();
-
-  const cedarCardGeo = regGeo(new THREE.PlaneGeometry(8.8, 13.8));
-  const cedarCardMat = regMat(
+  const pineTrunkMat = regMat(
     new THREE.MeshStandardMaterial({
-      map: textures.cedarBoughMap,
-      alphaTest: 0.36,
-      side: THREE.DoubleSide,
-      roughness: 0.95,
+      map: textures.pineBarkMap,
+      normalMap: textures.pineBarkNormal,
+      normalScale: new THREE.Vector2(1.75, 1.75),
+      roughnessMap: textures.pineBarkRoughness,
+      roughness: 1.0,
       metalness: 0.0,
-      envMapIntensity: 0.0,
+      vertexColors: true,
+      envMapIntensity: 0.10,
     }),
   );
 
-  const buildCedarForest = () => {
-    // 8a. Japanese Cedar (Sugi) Forest: tapered bark trunk + volumetric multi-whorl conifer canopy!
-    const CEDAR_COUNT = isSoftwareGl ? 380 : 720;
-    const cedarTrunkGeo = regGeo(new THREE.CylinderGeometry(0.14, 0.46, 12.6, 7));
+  const broadleafTrunkMat = regMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.broadleafBarkMap,
+      normalMap: textures.broadleafBarkNormal,
+      normalScale: new THREE.Vector2(1.55, 1.55),
+      roughnessMap: textures.broadleafBarkRoughness,
+      roughness: 1.0,
+      metalness: 0.0,
+      vertexColors: true,
+      envMapIntensity: 0.11,
+    }),
+  );
 
-    const cedarTrunks = new THREE.InstancedMesh(cedarTrunkGeo, trunkMat, CEDAR_COUNT);
-    const cedarCanopies = new THREE.InstancedMesh(cedarVolGeo, cedarCardMat, CEDAR_COUNT);
-    if (!isSoftwareGl) {
-      cedarTrunks.castShadow = true;
+  const oakTrunkMat = regMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.oakBarkMap,
+      normalMap: textures.oakBarkNormal,
+      normalScale: new THREE.Vector2(1.90, 1.90),
+      roughnessMap: textures.oakBarkRoughness,
+      roughness: 1.0,
+      metalness: 0.0,
+      vertexColors: true,
+      envMapIntensity: 0.09,
+    }),
+  );
+
+  const cherryTrunkMat = regMat(
+    new THREE.MeshStandardMaterial({
+      map: textures.cherryBarkMap,
+      normalMap: textures.cherryBarkNormal,
+      normalScale: new THREE.Vector2(1.65, 1.65),
+      roughnessMap: textures.cherryBarkRoughness,
+      roughness: 1.0,
+      metalness: 0.0,
+      vertexColors: true,
+      envMapIntensity: 0.13,
+    }),
+  );
+
+  const cedarCardMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.cedarBoughMap,
+        alphaTest: 0.34,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.90,
+        metalness: 0.0,
+        envMapIntensity: 0.09,
+      }),
+    ),
+    0.16, 1.05, 1.8, 12.0, 0.24,
+  );
+  const cedarDepthMat = makeAlphaDepthMat(textures.cedarBoughMap, 0.34);
+
+  const pineCanopyMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.pineNeedleFanMap,
+        alphaTest: 0.30,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.90,
+        metalness: 0.0,
+        envMapIntensity: 0.09,
+      }),
+    ),
+    0.14, 1.15, 2.2, 9.5, 0.22,
+  );
+  const pineDepthMat = makeAlphaDepthMat(textures.pineNeedleFanMap, 0.30);
+
+  const decMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.deciduousLeafMap,
+        alphaTest: 0.32,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.88,
+        metalness: 0.0,
+        envMapIntensity: 0.11,
+      }),
+    ),
+    0.20, 1.25, 2.0, 8.0, 0.30,
+  );
+  const decDepthMat = makeAlphaDepthMat(textures.deciduousLeafMap, 0.32);
+
+  const sakCardMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.sakuraBlossomMap,
+        alphaTest: 0.34,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.0,
+        envMapIntensity: 0.12,
+      }),
+    ),
+    0.18, 1.32, 2.0, 6.5, 0.28,
+  );
+  const sakDepthMat = makeAlphaDepthMat(textures.sakuraBlossomMap, 0.34);
+
+  const shrubMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.bushFoliageMap,
+        alphaTest: 0.32,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.92,
+        metalness: 0.0,
+        envMapIntensity: 0.08,
+      }),
+    ),
+    0.09, 1.55, 0.0, 2.2, 0.24,
+  );
+
+  // Build reusable cedar variant factory (true tapered trunk + spiral wooden branches + drooping curved bough sprays)
+  const buildCedarVariant = (
+    variantIdx: number,
+    isNearHero: boolean,
+  ): { wood: THREE.BufferGeometry; canopy: THREE.BufferGeometry } => {
+    const seed = variantIdx * 17.3 + 4.1;
+    const height = variantIdx === 0 ? 15.8 : variantIdx === 1 ? 13.8 : 14.9;
+    const baseR = variantIdx === 0 ? 0.44 : variantIdx === 1 ? 0.50 : 0.42;
+    const topBendX = variantIdx === 2 ? 0.72 : variantIdx === 1 ? -0.34 : 0.16;
+    const topBendZ = variantIdx === 2 ? 0.38 : variantIdx === 1 ? 0.22 : -0.14;
+
+    const woodParts: THREE.BufferGeometry[] = [];
+    const foliageParts: THREE.BufferGeometry[] = [];
+
+    // Trunk extends deeply below origin (-1.6m) with flared buttress roots so nothing ever floats on slopes!
+    const trunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -1.6, 0),
+      new THREE.Vector3(topBendX * 0.14, 1.8, topBendZ * 0.12),
+      new THREE.Vector3(topBendX * 0.32 + Math.sin(seed) * 0.18, height * 0.38, topBendZ * 0.28),
+      new THREE.Vector3(topBendX * 0.65 - Math.cos(seed) * 0.14, height * 0.72, topBendZ * 0.62),
+      new THREE.Vector3(topBendX, height, topBendZ),
+    ]);
+    woodParts.push(
+      buildTaperedTube(trunkCurve, baseR, 0.065, isNearHero ? 11 : 7, isNearHero ? 9 : 6, {
+        rootFlare: 0.28,
+        rootLobes: 5,
+        gnarl: 0.08,
+        seed,
+        uvU: 2.0,
+        uvVScale: 0.28,
+        colorStart: [0.48, 0.45, 0.42],
+        colorEnd: [0.96, 0.90, 0.85],
+      }),
+    );
+
+    const boughCount = isNearHero ? (variantIdx === 1 ? 18 : 16) : 10;
+    const startFrac = variantIdx === 1 ? 0.24 : 0.28;
+    const pt = new THREE.Vector3();
+    const tmpM = new THREE.Matrix4();
+    const tmpQ = new THREE.Quaternion();
+    const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+
+    for (let b = 0; b < boughCount; b++) {
+      const f = b / (boughCount - 1);
+      const frac = startFrac + f * (0.95 - startFrac);
+      trunkCurve.getPointAt(frac, pt);
+
+      // Golden-angle spiral distribution so branches never form artificial stacked rings
+      const yaw = b * 2.39996 + seed + (hash2(b, variantIdx + 1) - 0.5) * 0.45;
+      const env = Math.pow(1 - f, 0.76) * (variantIdx === 1 ? 1.18 : 0.96);
+      const reach = (1.15 + env * 3.15) * (0.82 + hash2(b * 3, variantIdx + 7) * 0.34);
+      const droopDip = (1 - f) * 0.58 - f * 0.14;
+      const dx = Math.sin(yaw);
+      const dz = Math.cos(yaw);
+
+      const p0 = pt.clone();
+      const p1 = new THREE.Vector3(pt.x + dx * reach * 0.46, pt.y - droopDip * 0.55, pt.z + dz * reach * 0.46);
+      const p2 = new THREE.Vector3(pt.x + dx * reach, pt.y - droopDip * 0.22 + 0.18, pt.z + dz * reach);
+      const bCurve = new THREE.CatmullRomCurve3([p0, p1, p2]);
+
+      const brR = (0.045 + (1 - f) * 0.085) * (isNearHero ? 1.0 : 1.05);
+      woodParts.push(
+        buildTaperedTube(bCurve, brR, 0.018, isNearHero ? 4 : 3, isNearHero ? 5 : 4, {
+          gnarl: 0.04,
+          seed: seed + b * 2.3,
+          colorStart: [0.58, 0.54, 0.50],
+          colorEnd: [0.85, 0.80, 0.74],
+        }),
+      );
+
+      // Attach curved 3D feathered bough sprays draped organically along each wooden branch
+      const sprayCount = isNearHero ? (f < 0.72 ? 3 : 2) : 2;
+      for (let s = 0; s < sprayCount; s++) {
+        const st = 0.22 + (s / (sprayCount - 1)) * 0.65;
+        const spOrigin = bCurve.getPointAt(st);
+        const sYawOff = (s === 0 ? -0.34 : s === 1 ? 0.34 : 0.0) + (hash2(b * 7 + s, variantIdx) - 0.5) * 0.25;
+        const sPitch = (0.20 + (1 - f) * 0.26 - f * 0.12) + (hash2(s, b + variantIdx) - 0.5) * 0.14;
+        const sRoll = (hash2(b + s * 5, variantIdx + 3) - 0.5) * 0.28;
+        const sWid = (1.85 + env * 1.65) * (s === sprayCount - 1 ? 0.92 : 1.05);
+        const sLen = (2.15 + env * 1.95) * (0.88 + hash2(b * 11, s + 2) * 0.22);
+
+        const spray = buildCurvedSpray(sWid, sLen, {
+          droop: -0.38 - (1 - f) * 0.28,
+          cup: 0.28,
+          twist: (hash2(b, s * 9) - 0.5) * 0.24,
+          segX: 2,
+          segY: isNearHero ? 3 : 2,
+          innerAo: 0.44 + f * 0.24,
+          outerAo: 0.92 + f * 0.16,
+        });
+        tmpE.set(sPitch, yaw + sYawOff, sRoll);
+        tmpQ.setFromEuler(tmpE);
+        tmpM.compose(spOrigin, tmpQ, new THREE.Vector3(1, 1, 1));
+        spray.applyMatrix4(tmpM);
+        foliageParts.push(spray);
+
+        // Angled secondary volume winglet on near-hero cedar boughs so foliage reads thick from eye level!
+        if (isNearHero && s < 2 && f < 0.80) {
+          const wing = buildCurvedSpray(sWid * 0.72, sLen * 0.68, {
+            droop: -0.22 - (1 - f) * 0.18,
+            cup: 0.34,
+            segX: 2,
+            segY: 2,
+            innerAo: 0.38 + f * 0.22,
+            outerAo: 0.88 + f * 0.14,
+          });
+          tmpE.set(
+            sPitch - 0.32 + (s === 0 ? 0.18 : -0.14),
+            yaw + sYawOff + (s === 0 ? 0.42 : -0.42),
+            (s === 0 ? 0.56 : -0.56),
+          );
+          tmpQ.setFromEuler(tmpE);
+          tmpM.compose(spOrigin, tmpQ, new THREE.Vector3(1, 1, 1));
+          wing.applyMatrix4(tmpM);
+          foliageParts.push(wing);
+        }
+      }
     }
 
-    let cedarPlaced = 0;
-    for (let i = 0; i < 2400 && cedarPlaced < CEDAR_COUNT; i++) {
+    // Feathered crown leader tip (4 tilted overlapping curved sprays forming a natural tapering apex)
+    const apex = trunkCurve.getPointAt(0.96);
+    for (let k = 0; k < 4; k++) {
+      const tipSpray = buildCurvedSpray(1.80, 2.85, {
+        droop: -0.14,
+        cup: 0.26,
+        segX: 2,
+        segY: 2,
+        innerAo: 0.72,
+        outerAo: 1.08,
+      });
+      tmpE.set(-1.10, seed + k * (Math.PI * 0.5), ((k % 2) - 0.5) * 0.22);
+      tmpQ.setFromEuler(tmpE);
+      tmpM.compose(apex, tmpQ, new THREE.Vector3(1, 1, 1));
+      tipSpray.applyMatrix4(tmpM);
+      foliageParts.push(tipSpray);
+    }
+
+    const wood = mergeGeosColor(woodParts);
+    const canopy = mergeGeosColor(foliageParts);
+    applyCrownNormals(canopy, height * 0.58, 0.48, height * startFrac - 1.0, height + 1.8, 0.68, 1.08);
+    for (const g of woodParts) g.dispose();
+    for (const g of foliageParts) g.dispose();
+    return { wood, canopy };
+  };
+
+  // Pre-build 2 lighter far-slope conifer silhouettes shared by mid/far hills AND Lake Kawaguchiko far shore
+  const farCedarVars = [buildCedarVariant(0, false), buildCedarVariant(1, false)];
+
+  const buildCedarForest = () => {
+    // 8a. Japanese Cedar (Sugi) Forest: 3 Near-Track Hero 3D Variants + 2 Matched Distance Variants
+    const heroVars = [buildCedarVariant(0, true), buildCedarVariant(1, true), buildCedarVariant(2, true)];
+    const NEAR_DIST = 98;
+    const HERO_PER_VAR = isSoftwareGl ? 52 : 115;
+    const FAR_PER_VAR = isSoftwareGl ? 115 : 225;
+
+    const heroWoodInsts = heroVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.wood, trunkMat, HERO_PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+      }
+      return im;
+    });
+    const heroCanInsts = heroVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.canopy, cedarCardMat, HERO_PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.customDepthMaterial = cedarDepthMat;
+      }
+      return im;
+    });
+    const farWoodInsts = farCedarVars.map((v) => new THREE.InstancedMesh(v.wood, trunkMat, FAR_PER_VAR));
+    const farCanInsts = farCedarVars.map((v) => new THREE.InstancedMesh(v.canopy, cedarCardMat, FAR_PER_VAR));
+
+    const heroCounts = [0, 0, 0];
+    const farCounts = [0, 0];
+
+    // Pass 1: Carefully framed dense roadside & scenic forest groves around circuit (strict sightline clearance!)
+    const nearTarget = HERO_PER_VAR * 3;
+    for (let i = 0; i < nearTarget * 3 && heroCounts[0] + heroCounts[1] + heroCounts[2] < nearTarget; i++) {
+      const u = (i * 0.61803398875 + hash2(i, 2.3) * 0.04) % 1.0;
+      const s = sampleTrackAtDistance(u * trackLength);
+      const side = i % 2 === 0 ? 1 : -1;
+      const dist = halfRoadWidth + shoulderW + 6.4 + Math.pow(hash2(i * 1.37, 8.2), 0.78) * 78;
+      const rx = s.x + s.rx * side * dist + (hash2(i, 3.1) - 0.5) * 6;
+      const rz = s.z + s.rz * side * dist + (hash2(i, 5.7) - 0.5) * 6;
+      if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 710) continue;
+      const closest = findClosestTrackPoint(rx, rz);
+      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 5.8) continue;
+      const y = sampleMinTerrainY(rx, rz, 0.9);
+      if (y < 0.25 || y > 86) continue;
+      // Natural grove openings rather than uniform hedge
+      if (fbm(rx * 0.015, rz * 0.015, 2) < 0.26 && hash2(i, 9.1) > 0.22) continue;
+
+      const v = i % 3;
+      if (heroCounts[v] >= HERO_PER_VAR) continue;
+
+      const { scale: sc, ageNorm } = computeForestScale(i, rx, rz, y, 0.56, 2.02, 28);
+      const scW = sc * (0.82 + ageNorm * 0.26 + hash2(i, 3.4) * 0.14);
+      const rot = hash2(i, 5.2) * Math.PI * 2;
+      const leanX = (hash2(i, 6.1) - 0.5) * 0.068;
+      const leanZ = (hash2(i, 7.8) - 0.5) * 0.068;
+      // Young saplings lean fresher yellow-green; towering old-growth giants wear deeper mountain shadow-green
+      const tint = new THREE.Color().setHSL(
+        0.255 + (hash2(i, 1.4) - 0.5) * 0.055 + ageNorm * 0.018,
+        0.18 + hash2(i, 2.1) * 0.14,
+        0.88 - ageNorm * 0.20 + (hash2(i, 2.8) - 0.5) * 0.14,
+      );
+
+      dummy.position.set(rx, y + 0.18, rz);
+      dummy.rotation.set(leanX, rot, leanZ);
+      dummy.scale.set(scW, sc, scW);
+      dummy.updateMatrix();
+      const idx = heroCounts[v]++;
+      heroWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      heroCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      heroCanInsts[v].setColorAt(idx, tint);
+    }
+
+    // Pass 2: Rolling mountain slope forests beyond near band (zero overlap with hero band!)
+    const farTarget = FAR_PER_VAR * 2;
+    for (let i = 0; i < 2400 && farCounts[0] + farCounts[1] < farTarget; i++) {
       const rx = (hash2(i * 1.73, 3.31) - 0.5) * 1650;
       const rz = (hash2(i * 2.37, 7.13) - 0.5) * 1450 + 40;
       if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 720) continue;
       const closest = findClosestTrackPoint(rx, rz);
-      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.8) continue;
-      const y = sampleMinTerrainY(rx, rz, 0.85);
-      if (y < 0.25 || y > 84) continue;
-
+      if (Math.sqrt(closest.distanceSq) < NEAR_DIST * 0.72) continue;
+      const y = sampleMinTerrainY(rx, rz, 0.95);
+      if (y < 0.25 || y > 92) continue;
       const density = fbm(rx * 0.008, rz * 0.008, 2);
-      if (density < 0.28 && hash2(i, 4.9) > 0.35) continue;
+      if (density < 0.26 && hash2(i, 4.9) > 0.32) continue;
 
-      const sc = 0.75 + hash2(i, 9.9) * 1.28;
-      const scW = sc * (0.86 + hash2(i, 3.4) * 0.32);
+      const v = i % 2;
+      if (farCounts[v] >= FAR_PER_VAR) continue;
+
+      const { scale: sc, ageNorm } = computeForestScale(i + 5000, rx, rz, y, 0.58, 2.28, 30);
+      const scW = sc * (0.84 + ageNorm * 0.26 + hash2(i, 3.4) * 0.16);
       const rot = hash2(i, 5.2) * Math.PI * 2;
-      const leanX = (hash2(i, 6.1) - 0.5) * 0.07;
-      const leanZ = (hash2(i, 7.8) - 0.5) * 0.07;
       const tint = new THREE.Color().setHSL(
-        0.26 + (hash2(i, 1.4) - 0.5) * 0.06,
-        0.20 + hash2(i, 2.1) * 0.14,
-        0.60 + hash2(i, 2.8) * 0.26,
+        0.265 + (hash2(i, 1.4) - 0.5) * 0.06 + ageNorm * 0.015,
+        0.18 + hash2(i, 2.1) * 0.13,
+        0.82 - ageNorm * 0.20 + (hash2(i, 2.8) - 0.5) * 0.14,
       );
 
-      // Trunk seated 1.4m below min footprint height so zero trunks ever float
-      dummy.position.set(rx, y + 4.9 * sc, rz);
-      dummy.rotation.set(leanX, rot, leanZ);
-      dummy.scale.set(sc * 0.92, sc, sc * 0.92);
-      dummy.updateMatrix();
-      cedarTrunks.setMatrixAt(cedarPlaced, dummy.matrix);
-
-      dummy.position.set(rx, y - 0.25 * sc, rz);
+      dummy.position.set(rx, y + 0.15, rz);
+      dummy.rotation.set((hash2(i, 6.1) - 0.5) * 0.06, rot, (hash2(i, 7.8) - 0.5) * 0.06);
       dummy.scale.set(scW, sc, scW);
       dummy.updateMatrix();
-      cedarCanopies.setMatrixAt(cedarPlaced, dummy.matrix);
-      cedarCanopies.setColorAt(cedarPlaced, tint);
-
-      cedarPlaced++;
+      const idx = farCounts[v]++;
+      farWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      farCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      farCanInsts[v].setColorAt(idx, tint);
     }
-    for (const im of [cedarTrunks, cedarCanopies]) {
-      im.count = cedarPlaced;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      group.add(im);
+
+    for (let v = 0; v < heroVars.length; v++) {
+      for (const im of [heroWoodInsts[v], heroCanInsts[v]]) {
+        im.count = heroCounts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
+    }
+    for (let v = 0; v < farCedarVars.length; v++) {
+      for (const im of [farWoodInsts[v], farCanInsts[v]]) {
+        im.count = farCounts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
     }
   }; // end buildCedarForest
 
-  const buildPineAndSakura = () => {
-    // 8b. Japanese Pine (Akamatsu / Kuromatsu) — Gnarled 3D Curved Limbs + Multi-Layer Needle Fan Pads!
-    const PINE_COUNT = isSoftwareGl ? 140 : 280;
-    const pineLimbParts: THREE.BufferGeometry[] = [];
-    const mainTrunkCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(0.20, 2.5, -0.10),
-      new THREE.Vector3(-0.14, 5.2, 0.16),
-      new THREE.Vector3(0.06, 8.3, -0.04),
+  // 8b. Gnarled Japanese Pine (Akamatsu / Kuromatsu) — 4 Unique High-Detail Organic Variants
+  const buildPineVariant = (variantIdx: number): { wood: THREE.BufferGeometry; canopy: THREE.BufferGeometry } => {
+    const seed = variantIdx * 23.7 + 9.4;
+    const sweepX = variantIdx === 0 ? 1.45 : variantIdx === 1 ? -1.15 : variantIdx === 2 ? 0.85 : -1.58;
+    const sweepZ = variantIdx === 0 ? -0.55 : variantIdx === 1 ? 0.72 : variantIdx === 2 ? 1.05 : -0.68;
+    const height = variantIdx === 0 ? 9.8 : variantIdx === 1 ? 11.4 : variantIdx === 2 ? 8.8 : 12.6;
+
+    const woodParts: THREE.BufferGeometry[] = [];
+    const canopyParts: THREE.BufferGeometry[] = [];
+
+    const trunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -1.45, 0),
+      new THREE.Vector3(sweepX * 0.25, 1.8, sweepZ * 0.22),
+      new THREE.Vector3(sweepX * 0.92, height * 0.48, sweepZ * 0.78),
+      new THREE.Vector3(sweepX * 0.56, height * 0.78, sweepZ * 0.52),
+      new THREE.Vector3(sweepX * 0.82, height, sweepZ * 0.68),
     ]);
-    pineLimbParts.push(new THREE.TubeGeometry(mainTrunkCurve, 8, 0.29, 7, false));
-    const pineTips: THREE.Vector3[] = [];
-    const branchSpecs = [
-      { h: 4.0, ang: 0.2, reach: 2.9, rise: 0.65, r: 0.13 },
-      { h: 4.8, ang: 2.1, reach: 2.6, rise: 0.78, r: 0.12 },
-      { h: 5.7, ang: 3.9, reach: 2.3, rise: 0.85, r: 0.11 },
-      { h: 6.6, ang: 5.2, reach: 1.95, rise: 0.92, r: 0.095 },
-      { h: 7.5, ang: 1.1, reach: 1.45, rise: 0.85, r: 0.085 },
-    ];
-    for (const bs of branchSpecs) {
-      const cx = Math.cos(bs.ang);
-      const cz = Math.sin(bs.ang);
-      const bCurve = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0, bs.h, 0),
-        new THREE.Vector3(cx * bs.reach * 0.45, bs.h - 0.15, cz * bs.reach * 0.45),
-        new THREE.Vector3(cx * bs.reach * 0.82, bs.h + bs.rise * 0.55, cz * bs.reach * 0.82),
-        new THREE.Vector3(cx * bs.reach, bs.h + bs.rise, cz * bs.reach),
-      ]);
-      pineLimbParts.push(new THREE.TubeGeometry(bCurve, 6, bs.r, 5, false));
-      pineTips.push(new THREE.Vector3(cx * bs.reach, bs.h + bs.rise, cz * bs.reach));
-    }
-    const pineTreeWoodGeo = mergeGeos(pineLimbParts);
-    for (const pg of pineLimbParts) pg.dispose();
-
-    const needleFanParts: THREE.BufferGeometry[] = [];
-    const fanGeoBase = new THREE.PlaneGeometry(3.6, 3.6);
-    for (const tip of [...pineTips, new THREE.Vector3(0.06, 8.7, -0.04)]) {
-      for (let k = 0; k < 3; k++) {
-        const f = fanGeoBase.clone();
-        f.rotateX(-Math.PI * 0.44 + (k === 0 ? 0.18 : k === 1 ? -0.18 : 0.0));
-        f.rotateY(k * (Math.PI / 3) + tip.x * 0.7);
-        f.translate(tip.x, tip.y + 0.12 + k * 0.22, tip.z);
-        needleFanParts.push(f);
-      }
-    }
-    fanGeoBase.dispose();
-    const pineCanopyGeo = mergeGeos(needleFanParts);
-    for (const ng of needleFanParts) ng.dispose();
-
-    const pineCanopyMat = regMat(
-      new THREE.MeshStandardMaterial({
-        map: textures.pineNeedleFanMap,
-        alphaTest: 0.34,
-        side: THREE.DoubleSide,
-        roughness: 0.96,
-        metalness: 0.0,
-        envMapIntensity: 0.0,
+    woodParts.push(
+      buildTaperedTube(trunkCurve, variantIdx === 3 ? 0.40 : 0.36, 0.085, 12, 8, {
+        rootFlare: 0.28,
+        rootLobes: 5,
+        gnarl: 0.11,
+        seed,
+        uvU: 1.8,
+        uvVScale: 0.36,
+        // Warm cinnamon-ochre upper trunk characteristic of Japanese Akamatsu red pine
+        colorStart: [0.52, 0.46, 0.42],
+        colorEnd: [1.10, 0.86, 0.70],
       }),
     );
 
-    const pineWoodInst = new THREE.InstancedMesh(pineTreeWoodGeo, trunkMat, PINE_COUNT);
-    const pineCanopyInst = new THREE.InstancedMesh(pineCanopyGeo, pineCanopyMat, PINE_COUNT);
-    if (!isSoftwareGl) {
-      pineWoodInst.castShadow = true;
+    // 3 gnarled exposed surface root spurs anchoring pine into rocky mountain slopes
+    for (let r = 0; r < 3; r++) {
+      const ra = (r / 3) * Math.PI * 2 + seed * 0.7 + (hash2(r, variantIdx) - 0.5) * 0.45;
+      const rLen = 1.05 + hash2(r * 3, variantIdx + 2) * 0.55;
+      const rootCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(Math.cos(ra) * 0.18, 0.38, Math.sin(ra) * 0.18),
+        new THREE.Vector3(Math.cos(ra) * rLen * 0.58, -0.04, Math.sin(ra) * rLen * 0.58),
+        new THREE.Vector3(Math.cos(ra) * rLen, -0.68, Math.sin(ra) * rLen),
+      ]);
+      woodParts.push(
+        buildTaperedTube(rootCurve, 0.145, 0.045, 4, 5, {
+          gnarl: 0.08,
+          seed: seed + r * 5.2,
+          colorStart: [0.46, 0.43, 0.38],
+          colorEnd: [0.58, 0.52, 0.45],
+        }),
+      );
     }
 
-    let pinePlaced = 0;
-    for (let i = 0; i < 1050 && pinePlaced < PINE_COUNT; i++) {
-      const rx = (hash2(i * 2.13, 8.1) - 0.5) * 1450;
-      const rz = (hash2(i * 1.49, 4.7) - 0.5) * 1250 + 80;
+    const tmpM = new THREE.Matrix4();
+    const tmpQ = new THREE.Quaternion();
+    const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+    const pt = new THREE.Vector3();
+
+    const addPinePad = (center: THREE.Vector3, scale: number, padSeed: number) => {
+      // 5-layer volumetric Japanese pine cloud pad (shaded under-skirt + 3 mid layers + sunlit domed crest)
+      for (let k = 0; k < 5; k++) {
+        const isLower = k === 0;
+        const isTop = k === 4;
+        const layerScale = isLower ? 0.96 : isTop ? 0.72 : 1.0;
+        const spray = buildCurvedSpray(2.95 * scale * layerScale, 2.85 * scale * layerScale, {
+          droop: isLower ? -0.34 : isTop ? -0.18 : -0.26,
+          cup: isTop ? 0.32 : 0.24,
+          twist: (k - 2) * 0.12,
+          segX: 2,
+          segY: 2,
+          centered: true,
+          innerAo: isLower ? 0.42 : isTop ? 0.68 : 0.54,
+          outerAo: isLower ? 0.82 : isTop ? 1.12 : 1.04,
+        });
+        tmpE.set(
+          (isLower ? -0.16 : isTop ? 0.04 : (k % 2 === 0 ? 0.18 : -0.10)) + (hash2(padSeed, k) - 0.5) * 0.14,
+          padSeed * 1.1 + k * (Math.PI * 0.4),
+          (hash2(k, padSeed) - 0.5) * 0.20,
+        );
+        tmpQ.setFromEuler(tmpE);
+        tmpM.compose(
+          new THREE.Vector3(
+            center.x + (isTop ? 0 : Math.sin(k * 2.1 + padSeed) * 0.34 * scale),
+            center.y + (isLower ? -0.14 : isTop ? 0.48 : 0.08 + (k - 1) * 0.13) * scale,
+            center.z + (isTop ? 0 : Math.cos(k * 2.1 + padSeed) * 0.30 * scale),
+          ),
+          tmpQ,
+          new THREE.Vector3(1, 1, 1),
+        );
+        spray.applyMatrix4(tmpM);
+        canopyParts.push(spray);
+      }
+    };
+
+    // Authentic lower weathered deadwood stub branch on mature mountain pines
+    const stubPt = trunkCurve.getPointAt(0.36);
+    const stubAng = seed + 1.8;
+    woodParts.push(
+      buildTaperedTube(
+        new THREE.CatmullRomCurve3([
+          stubPt.clone(),
+          new THREE.Vector3(stubPt.x + Math.sin(stubAng) * 0.72, stubPt.y - 0.22, stubPt.z + Math.cos(stubAng) * 0.72),
+          new THREE.Vector3(stubPt.x + Math.sin(stubAng) * 1.18, stubPt.y + 0.06, stubPt.z + Math.cos(stubAng) * 1.18),
+        ]),
+        0.085,
+        0.024,
+        4,
+        5,
+        { gnarl: 0.09, seed: seed + 44, colorStart: [0.58, 0.53, 0.48], colorEnd: [0.78, 0.74, 0.68] },
+      ),
+    );
+
+    const limbCount = variantIdx === 1 || variantIdx === 3 ? 6 : 5;
+    const crownStart = variantIdx === 3 ? 0.54 : 0.46;
+    for (let b = 0; b < limbCount; b++) {
+      const f = b / (limbCount - 1);
+      const frac = crownStart + f * (0.94 - crownStart);
+      trunkCurve.getPointAt(frac, pt);
+      const yaw = b * 2.22 + seed + (hash2(b, variantIdx) - 0.5) * 0.45;
+      const reach = (2.15 + (1 - f) * 2.15) * (0.85 + hash2(b * 5, variantIdx) * 0.32);
+      const dx = Math.sin(yaw);
+      const dz = Math.cos(yaw);
+      const limbCurve = new THREE.CatmullRomCurve3([
+        pt.clone(),
+        new THREE.Vector3(pt.x + dx * reach * 0.42, pt.y - 0.28 + f * 0.18, pt.z + dz * reach * 0.42),
+        new THREE.Vector3(pt.x + dx * reach * 0.80, pt.y + 0.28 + f * 0.24, pt.z + dz * reach * 0.80),
+        new THREE.Vector3(pt.x + dx * reach, pt.y + 0.55 + f * 0.30, pt.z + dz * reach),
+      ]);
+      woodParts.push(
+        buildTaperedTube(limbCurve, 0.145 - f * 0.04, 0.032, 6, 6, {
+          gnarl: 0.08,
+          seed: seed + b * 3.7,
+          colorStart: [0.64, 0.56, 0.48],
+          colorEnd: [0.98, 0.82, 0.70],
+        }),
+      );
+      addPinePad(limbCurve.getPointAt(1.0), 0.94 + (1 - f) * 0.26, seed + b * 11);
+
+      // Crooked secondary sub-branch for authentic Japanese layered silhouette
+      const subYaw = yaw + (b % 2 === 0 ? 0.68 : -0.68);
+      const sOrigin = limbCurve.getPointAt(0.54);
+      const sReach = reach * 0.54;
+      const sEnd = new THREE.Vector3(
+        sOrigin.x + Math.sin(subYaw) * sReach,
+        sOrigin.y + 0.38,
+        sOrigin.z + Math.cos(subYaw) * sReach,
+      );
+      const subCurve = new THREE.CatmullRomCurve3([
+        sOrigin,
+        sOrigin.clone().lerp(sEnd, 0.5).add(new THREE.Vector3(0, -0.14, 0)),
+        sEnd,
+      ]);
+      woodParts.push(buildTaperedTube(subCurve, 0.075, 0.022, 4, 5, { gnarl: 0.06, seed: seed + b * 9.1 }));
+      addPinePad(sEnd, 0.78 + (1 - f) * 0.18, seed + b * 19 + 3);
+
+      // Tertiary outer fork twig on lower broader limbs for rich silhouette breakup
+      if (f < 0.65) {
+        const tertYaw = yaw + (b % 2 === 0 ? -0.58 : 0.58);
+        const tOrigin = limbCurve.getPointAt(0.76);
+        const tEnd = new THREE.Vector3(
+          tOrigin.x + Math.sin(tertYaw) * (reach * 0.36),
+          tOrigin.y + 0.42,
+          tOrigin.z + Math.cos(tertYaw) * (reach * 0.36),
+        );
+        woodParts.push(
+          buildTaperedTube(
+            new THREE.CatmullRomCurve3([tOrigin, tOrigin.clone().lerp(tEnd, 0.5), tEnd]),
+            0.048,
+            0.018,
+            3,
+            4,
+            { gnarl: 0.05, seed: seed + b * 13.7 },
+          ),
+        );
+        addPinePad(tEnd, 0.62, seed + b * 29 + 7);
+      }
+    }
+
+    // Crown apex pad
+    addPinePad(trunkCurve.getPointAt(0.98).add(new THREE.Vector3(0, 0.35, 0)), 1.08, seed + 99);
+
+    const wood = mergeGeosColor(woodParts);
+    const canopy = mergeGeosColor(canopyParts);
+    applyCrownNormals(canopy, height * 0.68, 0.46, height * 0.35, height + 2.4, 0.66, 1.08);
+    for (const g of woodParts) g.dispose();
+    for (const g of canopyParts) g.dispose();
+    return { wood, canopy };
+  };
+
+  const buildPineAndSakura = () => {
+    const pineVars = [buildPineVariant(0), buildPineVariant(1), buildPineVariant(2), buildPineVariant(3)];
+    const PER_VAR = isSoftwareGl ? 44 : 108;
+    const pineWoodInsts = pineVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.wood, pineTrunkMat, PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+      }
+      return im;
+    });
+    const pineCanInsts = pineVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.canopy, pineCanopyMat, PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.customDepthMaterial = pineDepthMat;
+      }
+      return im;
+    });
+    const counts = [0, 0, 0, 0];
+
+    for (let i = 0; i < 1600 && counts[0] + counts[1] + counts[2] + counts[3] < PER_VAR * 4; i++) {
+      let rx: number;
+      let rz: number;
+      if (i % 2 === 0) {
+        // Feature scenic pines framing mountain curves cleanly outside sightlines
+        const u = (i * 0.381966 + hash2(i, 6.2) * 0.05) % 1.0;
+        const s = sampleTrackAtDistance(u * trackLength);
+        const side = i % 4 === 0 ? 1 : -1;
+        const dist = halfRoadWidth + shoulderW + 6.6 + hash2(i, 4.7) * 62;
+        rx = s.x + s.rx * side * dist;
+        rz = s.z + s.rz * side * dist;
+      } else {
+        rx = (hash2(i * 2.13, 8.1) - 0.5) * 1480;
+        rz = (hash2(i * 1.49, 4.7) - 0.5) * 1280 + 75;
+      }
       if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
       const closest = findClosestTrackPoint(rx, rz);
-      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.4) continue;
-      const y = sampleMinTerrainY(rx, rz, 0.8);
-      if (y < 0.25 || y > 72) continue;
+      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 5.6) continue;
+      const y = sampleMinTerrainY(rx, rz, 0.85);
+      if (y < 0.25 || y > 80) continue;
 
-      const sc = 0.78 + hash2(i, 7.7) * 0.96;
+      const v = i % 4;
+      if (counts[v] >= PER_VAR) continue;
+
+      const { scale: sc, ageNorm } = computeForestScale(i + 9000, rx, rz, y, 0.54, 2.02, 30);
       const yaw = hash2(i, 3.9) * Math.PI * 2;
       const lean = (hash2(i, 2.5) - 0.5) * 0.14;
       const tint = new THREE.Color().setHSL(
         0.26 + (hash2(i, 8.2) - 0.5) * 0.06,
-        0.22 + hash2(i, 5.1) * 0.12,
-        0.64 + hash2(i, 6.4) * 0.22,
+        0.20 + hash2(i, 5.1) * 0.12,
+        0.88 - ageNorm * 0.19 + (hash2(i, 6.4) - 0.5) * 0.12,
       );
 
-      dummy.position.set(rx, y - 0.95 * sc, rz);
-      dummy.rotation.set(lean * 0.5, yaw, lean);
-      dummy.scale.set(sc, sc, sc);
+      dummy.position.set(rx, y + 0.12, rz);
+      dummy.rotation.set(lean * 0.45, yaw, lean);
+      dummy.scale.set(sc * (0.85 + ageNorm * 0.20 + hash2(i, 1.5) * 0.16), sc, sc);
       dummy.updateMatrix();
-      pineWoodInst.setMatrixAt(pinePlaced, dummy.matrix);
-      pineCanopyInst.setMatrixAt(pinePlaced, dummy.matrix);
-      pineCanopyInst.setColorAt(pinePlaced, tint);
-
-      pinePlaced++;
+      const idx = counts[v]++;
+      pineWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      pineCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      pineCanInsts[v].setColorAt(idx, tint);
     }
-    for (const im of [pineWoodInst, pineCanopyInst]) {
-      im.count = pinePlaced;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      group.add(im);
+
+    for (let v = 0; v < pineVars.length; v++) {
+      for (const im of [pineWoodInsts[v], pineCanInsts[v]]) {
+        im.count = counts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
     }
   }; // end buildPineAndSakura
 
-  const buildBroadleafAndShrubs = () => {
-    // 8b2. Deciduous Mountain Broadleaf Trees (Japanese Maple / Beech / Oak) + Mountain Shrubs
-    const DEC_COUNT = isSoftwareGl ? 110 : 230;
-    const decWoodParts: THREE.BufferGeometry[] = [];
-    const decTrunkCurve = new THREE.CatmullRomCurve3([
-      new THREE.Vector3(0, 0, 0),
-      new THREE.Vector3(-0.12, 1.8, 0.08),
-      new THREE.Vector3(0.08, 3.6, -0.06),
-    ]);
-    decWoodParts.push(new THREE.TubeGeometry(decTrunkCurve, 6, 0.26, 6, false));
-    const crownAnchors: THREE.Vector3[] = [new THREE.Vector3(0, 5.4, 0)];
-    for (let b = 0; b < 4; b++) {
-      const ang = (b / 4) * Math.PI * 2 + 0.35;
-      const cx = Math.cos(ang);
-      const cz = Math.sin(ang);
-      const reach = 2.0 + (b % 2) * 0.45;
-      const topH = 4.6 + (b % 2) * 0.65;
-      const fork = new THREE.CatmullRomCurve3([
-        new THREE.Vector3(0.04, 2.7, -0.02),
-        new THREE.Vector3(cx * reach * 0.52, 3.7, cz * reach * 0.52),
-        new THREE.Vector3(cx * reach, topH, cz * reach),
-      ]);
-      decWoodParts.push(new THREE.TubeGeometry(fork, 5, 0.11, 5, false));
-      crownAnchors.push(new THREE.Vector3(cx * reach * 0.9, topH + 0.55, cz * reach * 0.9));
-    }
-    const decWoodGeo = mergeGeos(decWoodParts);
-    for (const dg of decWoodParts) dg.dispose();
+  // 8b2. Deciduous Mountain Broadleaf Trees (Beech / Oak / Maple / Keyaki Zelkova) — 4 Asymmetric Variants
+  const buildBroadleafVariant = (variantIdx: number): { wood: THREE.BufferGeometry; canopy: THREE.BufferGeometry } => {
+    const seed = variantIdx * 31.1 + 5.7;
+    const isZelkova = variantIdx === 3;
+    const height = variantIdx === 0 ? 7.8 : variantIdx === 1 ? 9.0 : variantIdx === 2 ? 7.0 : 10.6;
+    const woodParts: THREE.BufferGeometry[] = [];
+    const canopyParts: THREE.BufferGeometry[] = [];
 
-    const decCrownParts: THREE.BufferGeometry[] = [];
-    const leafCardBase = new THREE.PlaneGeometry(4.2, 4.0);
-    for (let c = 0; c < crownAnchors.length; c++) {
-      const a = crownAnchors[c];
-      for (let k = 0; k < 2; k++) {
-        const lc = leafCardBase.clone();
-        lc.rotateX((k === 0 ? 0.16 : -0.20));
-        lc.rotateY(c * 1.15 + k * Math.PI * 0.48);
-        lc.translate(a.x, a.y, a.z);
-        decCrownParts.push(lc);
+    const leanX = variantIdx === 1 ? -0.35 : variantIdx === 2 ? 0.42 : variantIdx === 3 ? -0.22 : 0.18;
+    const leanZ = variantIdx === 1 ? 0.28 : variantIdx === 2 ? -0.22 : variantIdx === 3 ? 0.16 : -0.14;
+    const trunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -1.4, 0),
+      new THREE.Vector3(leanX * 0.35, 1.25, leanZ * 0.35),
+      new THREE.Vector3(leanX * 0.85, height * (isZelkova ? 0.48 : 0.44), leanZ * 0.85),
+    ]);
+    woodParts.push(
+      buildTaperedTube(trunkCurve, isZelkova ? 0.38 : 0.34, isZelkova ? 0.18 : 0.16, 9, 8, {
+        rootFlare: 0.28,
+        rootLobes: 5,
+        gnarl: 0.08,
+        seed,
+        uvU: 1.6,
+        uvVScale: 0.4,
+        colorStart: [0.54, 0.52, 0.48],
+        colorEnd: [0.94, 0.90, 0.85],
+      }),
+    );
+
+    // 4 flared root buttress spurs visually gripping the mountain slope
+    for (let r = 0; r < 4; r++) {
+      const ra = (r / 4) * Math.PI * 2 + seed * 0.5 + (hash2(r, variantIdx + 4) - 0.5) * 0.40;
+      const rLen = 1.05 + hash2(r * 5, variantIdx) * 0.48;
+      woodParts.push(
+        buildTaperedTube(
+          new THREE.CatmullRomCurve3([
+            new THREE.Vector3(Math.cos(ra) * 0.18, 0.42, Math.sin(ra) * 0.18),
+            new THREE.Vector3(Math.cos(ra) * rLen * 0.56, -0.02, Math.sin(ra) * rLen * 0.56),
+            new THREE.Vector3(Math.cos(ra) * rLen, -0.68, Math.sin(ra) * rLen),
+          ]),
+          0.14,
+          0.042,
+          4,
+          5,
+          { gnarl: 0.07, seed: seed + r * 3.8, colorStart: [0.46, 0.45, 0.40], colorEnd: [0.60, 0.57, 0.51] },
+        ),
+      );
+    }
+
+    const tmpM = new THREE.Matrix4();
+    const tmpQ = new THREE.Quaternion();
+    const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+
+    const addLeafCluster = (center: THREE.Vector3, scale: number, clSeed: number, count = 4) => {
+      for (let k = 0; k < count; k++) {
+        const yaw = clSeed * 1.3 + (k / count) * Math.PI * 2 + (hash2(clSeed, k) - 0.5) * 0.5;
+        const pitch = -0.38 + (k % 2) * 0.48 + (hash2(k, clSeed) - 0.5) * 0.30;
+        const roll = (hash2(k * 7, clSeed) - 0.5) * 0.38;
+        const spray = buildCurvedSpray(2.85 * scale, 2.75 * scale, {
+          droop: -0.24,
+          cup: 0.30,
+          segX: 2,
+          segY: 2,
+          centered: true,
+          innerAo: 0.48 + (k % 2) * 0.12,
+          outerAo: 1.06,
+        });
+        tmpE.set(pitch, yaw, roll);
+        tmpQ.setFromEuler(tmpE);
+        tmpM.compose(
+          new THREE.Vector3(
+            center.x + Math.sin(yaw) * 0.45 * scale,
+            center.y + (k % 2 === 0 ? 0.28 : -0.18) * scale,
+            center.z + Math.cos(yaw) * 0.45 * scale,
+          ),
+          tmpQ,
+          new THREE.Vector3(1, 1, 1),
+        );
+        spray.applyMatrix4(tmpM);
+        canopyParts.push(spray);
+      }
+    };
+
+    const forkBase = trunkCurve.getPointAt(0.92);
+    const primaryCount = isZelkova ? 7 : variantIdx === 1 ? 6 : 5;
+    for (let b = 0; b < primaryCount; b++) {
+      const ang = (b / primaryCount) * Math.PI * 2 + seed + (hash2(b, variantIdx + 2) - 0.5) * 0.46;
+      const reach = (isZelkova ? 2.6 : 2.15 + hash2(b * 3, variantIdx + 4) * 1.48) * (variantIdx === 1 ? 1.08 : 0.96);
+      const topH = height * ((isZelkova ? 0.88 : 0.76) + hash2(b, variantIdx + 8) * 0.24);
+      const pMid = new THREE.Vector3(
+        forkBase.x + Math.cos(ang) * reach * (isZelkova ? 0.44 : 0.52),
+        forkBase.y + (topH - forkBase.y) * (isZelkova ? 0.62 : 0.56),
+        forkBase.z + Math.sin(ang) * reach * (isZelkova ? 0.44 : 0.52),
+      );
+      const pEnd = new THREE.Vector3(
+        forkBase.x + Math.cos(ang) * reach,
+        topH,
+        forkBase.z + Math.sin(ang) * reach,
+      );
+      const limbCurve = new THREE.CatmullRomCurve3([forkBase.clone(), pMid, pEnd]);
+      woodParts.push(
+        buildTaperedTube(limbCurve, isZelkova ? 0.145 : 0.135, 0.036, 5, 6, {
+          gnarl: 0.07,
+          seed: seed + b * 4.1,
+          colorStart: [0.68, 0.66, 0.62],
+          colorEnd: [0.95, 0.92, 0.88],
+        }),
+      );
+      addLeafCluster(pEnd, 1.06 + hash2(b, seed) * 0.22, seed + b * 17, 5);
+
+      // Secondary asymmetric fork twig
+      const subAng = ang + (b % 2 === 0 ? 0.58 : -0.58);
+      const subStart = limbCurve.getPointAt(0.55);
+      const subEnd = new THREE.Vector3(
+        subStart.x + Math.cos(subAng) * reach * 0.58,
+        subStart.y + 1.15 + hash2(b * 9, variantIdx) * 0.65,
+        subStart.z + Math.sin(subAng) * reach * 0.58,
+      );
+      woodParts.push(
+        buildTaperedTube(
+          new THREE.CatmullRomCurve3([subStart, subStart.clone().lerp(subEnd, 0.5), subEnd]),
+          0.075,
+          0.024,
+          4,
+          5,
+          { gnarl: 0.05, seed: seed + b * 7.3 },
+        ),
+      );
+      addLeafCluster(subEnd, 0.90, seed + b * 23 + 5, 4);
+
+      // Fine outer tertiary fork twig for airy irregular broadleaf silhouette
+      if (b % 2 === 0 || isZelkova) {
+        const tertAng = ang + (b % 2 === 0 ? -0.46 : 0.46);
+        const tStart = limbCurve.getPointAt(0.76);
+        const tEnd = new THREE.Vector3(
+          tStart.x + Math.cos(tertAng) * reach * 0.42,
+          tStart.y + 0.95 + hash2(b, seed + 5) * 0.48,
+          tStart.z + Math.sin(tertAng) * reach * 0.42,
+        );
+        woodParts.push(
+          buildTaperedTube(
+            new THREE.CatmullRomCurve3([tStart, tStart.clone().lerp(tEnd, 0.5), tEnd]),
+            0.048,
+            0.018,
+            3,
+            4,
+            { gnarl: 0.04, seed: seed + b * 11.4 },
+          ),
+        );
+        addLeafCluster(tEnd, 0.72, seed + b * 31 + 2, 3);
       }
     }
-    leafCardBase.dispose();
-    const decCrownGeo = mergeGeos(decCrownParts);
-    for (const dg of decCrownParts) dg.dispose();
 
-    const decMat = regMat(
-      new THREE.MeshStandardMaterial({
-        map: textures.deciduousLeafMap,
-        alphaTest: 0.36,
-        side: THREE.DoubleSide,
-        roughness: 0.94,
-        metalness: 0.0,
-        envMapIntensity: 0.0,
-      }),
-    );
+    // Lush interior + central crown dome cluster for full billowing silhouette
+    addLeafCluster(new THREE.Vector3(forkBase.x, height * 0.72, forkBase.z), 0.94, seed + 67, 4);
+    addLeafCluster(new THREE.Vector3(forkBase.x, height + 0.38, forkBase.z), isZelkova ? 1.28 : 1.20, seed + 101, 5);
 
-    const decWoodInst = new THREE.InstancedMesh(decWoodGeo, trunkMat, DEC_COUNT);
-    const decCrownInst = new THREE.InstancedMesh(decCrownGeo, decMat, DEC_COUNT);
-    if (!isSoftwareGl) decWoodInst.castShadow = true;
+    const wood = mergeGeosColor(woodParts);
+    const canopy = mergeGeosColor(canopyParts);
+    applyCrownNormals(canopy, height * 0.74, 0.58, height * 0.36, height + 2.4, 0.62, 1.08);
+    for (const g of woodParts) g.dispose();
+    for (const g of canopyParts) g.dispose();
+    return { wood, canopy };
+  };
 
-    let decPlaced = 0;
-    for (let i = 0; i < 900 && decPlaced < DEC_COUNT; i++) {
-      const rx = (hash2(i * 3.17, 2.91) - 0.5) * 1450;
-      const rz = (hash2(i * 1.83, 6.41) - 0.5) * 1250 + 60;
+  // Volumetric multi-spray shrub clump (never 3 flat intersecting X planes!)
+  const buildShrubVariant = (variantIdx: number): THREE.BufferGeometry => {
+    const seed = variantIdx * 13.7 + 2.5;
+    const parts: THREE.BufferGeometry[] = [];
+    const tmpM = new THREE.Matrix4();
+    const tmpQ = new THREE.Quaternion();
+    const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+    const rays = variantIdx === 0 ? 8 : 7;
+    for (let k = 0; k < rays; k++) {
+      const yaw = (k / rays) * Math.PI * 2 + seed + (hash2(k, variantIdx) - 0.5) * 0.35;
+      const tilt = -0.35 - hash2(k, variantIdx + 3) * 0.38;
+      const sc = 0.82 + hash2(k * 5, variantIdx) * 0.42;
+      const s = buildCurvedSpray(1.75 * sc, 1.85 * sc, {
+        droop: -0.28,
+        cup: 0.32,
+        segX: 2,
+        segY: 2,
+        innerAo: 0.45,
+        outerAo: 1.02,
+      });
+      tmpE.set(tilt, yaw, (hash2(k, seed) - 0.5) * 0.25);
+      tmpQ.setFromEuler(tmpE);
+      tmpM.compose(
+        new THREE.Vector3(Math.sin(yaw) * 0.22, -0.05, Math.cos(yaw) * 0.22),
+        tmpQ,
+        new THREE.Vector3(1, 1, 1),
+      );
+      s.applyMatrix4(tmpM);
+      parts.push(s);
+    }
+    const merged = mergeGeosColor(parts);
+    for (const p of parts) p.dispose();
+    return merged;
+  };
+
+  const buildBroadleafAndShrubs = () => {
+    const decVars = [buildBroadleafVariant(0), buildBroadleafVariant(1), buildBroadleafVariant(2), buildBroadleafVariant(3)];
+    const PER_VAR = isSoftwareGl ? 36 : 92;
+    const decWoodInsts = decVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.wood, broadleafTrunkMat, PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+      }
+      return im;
+    });
+    const decCanInsts = decVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.canopy, decMat, PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.customDepthMaterial = decDepthMat;
+      }
+      return im;
+    });
+    const counts = [0, 0, 0, 0];
+
+    for (let i = 0; i < 1500 && counts[0] + counts[1] + counts[2] + counts[3] < PER_VAR * 4; i++) {
+      let rx: number;
+      let rz: number;
+      if (i % 2 === 0) {
+        const u = (i * 0.754877 + hash2(i, 3.8) * 0.04) % 1.0;
+        const s = sampleTrackAtDistance(u * trackLength);
+        const side = i % 4 === 0 ? -1 : 1;
+        const dist = halfRoadWidth + shoulderW + 6.6 + hash2(i, 2.9) * 65;
+        rx = s.x + s.rx * side * dist;
+        rz = s.z + s.rz * side * dist;
+      } else {
+        rx = (hash2(i * 3.17, 2.91) - 0.5) * 1480;
+        rz = (hash2(i * 1.83, 6.41) - 0.5) * 1280 + 60;
+      }
       if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
       const closest = findClosestTrackPoint(rx, rz);
-      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 5.2) continue;
+      if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 5.8) continue;
       const y = sampleMinTerrainY(rx, rz, 0.9);
-      if (y < 0.25 || y > 62) continue;
+      if (y < 0.25 || y > 70) continue;
 
-      const sc = 0.78 + hash2(i, 4.3) * 0.72;
+      const v = i % 4;
+      if (counts[v] >= PER_VAR) continue;
+
+      const { scale: sc, ageNorm } = computeForestScale(i + 13000, rx, rz, y, 0.54, 1.88, 26);
       const yaw = hash2(i, 8.8) * Math.PI * 2;
-      // Rich natural palette: spring/summer forest green + occasional muted autumn bronze-olive
-      const warmAccent = hash2(i, 1.7) > 0.80;
-      const tint = warmAccent
-        ? new THREE.Color().setHSL(0.08 + hash2(i, 3.2) * 0.05, 0.38, 0.56 + hash2(i, 5.5) * 0.14)
-        : new THREE.Color().setHSL(0.24 + (hash2(i, 3.2) - 0.5) * 0.07, 0.24 + hash2(i, 6.6) * 0.12, 0.62 + hash2(i, 5.5) * 0.22);
+      // Rich Japanese mountain palette: deep olive/forest beech greens + subtle early-autumn amber-russet maples
+      const seasonal = hash2(i, 1.7);
+      const tint =
+        seasonal > 0.88
+          ? new THREE.Color().setHSL(0.04 + hash2(i, 3.2) * 0.05, 0.48, 0.60 + hash2(i, 5.5) * 0.14)
+          : seasonal > 0.79
+          ? new THREE.Color().setHSL(0.11 + hash2(i, 3.2) * 0.04, 0.40, 0.68 + hash2(i, 5.5) * 0.14)
+          : new THREE.Color().setHSL(0.24 + (hash2(i, 3.2) - 0.5) * 0.07, 0.22 + hash2(i, 6.6) * 0.12, 0.88 - ageNorm * 0.19 + (hash2(i, 5.5) - 0.5) * 0.12);
 
-      dummy.position.set(rx, y - 0.9 * sc, rz);
-      dummy.rotation.set((hash2(i, 2.2) - 0.5) * 0.06, yaw, (hash2(i, 7.1) - 0.5) * 0.06);
-      dummy.scale.set(sc, sc, sc);
+      dummy.position.set(rx, y + 0.12, rz);
+      dummy.rotation.set((hash2(i, 2.2) - 0.5) * 0.065, yaw, (hash2(i, 7.1) - 0.5) * 0.065);
+      dummy.scale.set(sc * (0.86 + ageNorm * 0.19 + hash2(i, 5.9) * 0.16), sc, sc * (0.86 + ageNorm * 0.19 + hash2(i, 6.3) * 0.16));
       dummy.updateMatrix();
-      decWoodInst.setMatrixAt(decPlaced, dummy.matrix);
-      decCrownInst.setMatrixAt(decPlaced, dummy.matrix);
-      decCrownInst.setColorAt(decPlaced, tint);
-      decPlaced++;
-    }
-    for (const im of [decWoodInst, decCrownInst]) {
-      im.count = decPlaced;
-      im.instanceMatrix.needsUpdate = true;
-      if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      group.add(im);
+      const idx = counts[v]++;
+      decWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      decCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      decCanInsts[v].setColorAt(idx, tint);
     }
 
-    // Dense Mountain Shrub & Underbrush Clumps along forest margins & roadsides
-    const SHRUB_COUNT = isSoftwareGl ? 220 : 480;
-    const shrubParts: THREE.BufferGeometry[] = [];
-    for (let k = 0; k < 3; k++) {
-      const sp = new THREE.PlaneGeometry(2.8, 2.1);
-      sp.rotateX(k === 0 ? 0.12 : -0.10);
-      sp.rotateY((k * Math.PI) / 3);
-      sp.translate(0, 0.85, 0);
-      shrubParts.push(sp);
+    for (let v = 0; v < decVars.length; v++) {
+      for (const im of [decWoodInsts[v], decCanInsts[v]]) {
+        im.count = counts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
     }
-    const shrubGeo = mergeGeos(shrubParts);
-    for (const sg of shrubParts) sg.dispose();
-    const shrubMat = regMat(
-      new THREE.MeshStandardMaterial({
-        map: textures.bushFoliageMap,
-        alphaTest: 0.36,
-        side: THREE.DoubleSide,
-        roughness: 0.96,
-        metalness: 0.0,
-        envMapIntensity: 0.0,
-      }),
-    );
-    const shrubInst = new THREE.InstancedMesh(shrubGeo, shrubMat, SHRUB_COUNT);
-    let shPlaced = 0;
-    for (let i = 0; i < SHRUB_COUNT; i++) {
-      let sx: number;
-      let sz: number;
+
+    // Stately Japanese Mountain Oak (Mizunara) — 3 Dedicated Broad-Crowned Hero Variants with Oak Bark PBR
+    const buildOakVariant = (variantIdx: number): { wood: THREE.BufferGeometry; canopy: THREE.BufferGeometry } => {
+      const seed = variantIdx * 41.7 + 12.3;
+      const height = variantIdx === 0 ? 10.2 : variantIdx === 1 ? 11.6 : 9.4;
+      const woodParts: THREE.BufferGeometry[] = [];
+      const canopyParts: THREE.BufferGeometry[] = [];
+      const lx = variantIdx === 1 ? 0.34 : variantIdx === 2 ? -0.44 : 0.12;
+      const lz = variantIdx === 1 ? -0.24 : variantIdx === 2 ? 0.18 : 0.28;
+
+      const trunkCurve = new THREE.CatmullRomCurve3([
+        new THREE.Vector3(0, -1.5, 0),
+        new THREE.Vector3(lx * 0.3, 1.5, lz * 0.3),
+        new THREE.Vector3(lx, height * 0.42, lz),
+      ]);
+      woodParts.push(
+        buildTaperedTube(trunkCurve, variantIdx === 1 ? 0.48 : 0.44, 0.22, 10, 9, {
+          rootFlare: 0.34,
+          rootLobes: 6,
+          gnarl: 0.09,
+          seed,
+          uvU: 1.8,
+          uvVScale: 0.38,
+          colorStart: [0.50, 0.48, 0.44],
+          colorEnd: [0.92, 0.88, 0.82],
+        }),
+      );
+
+      // 5 muscular exposed oak buttress roots anchoring firmly into mountain soil
+      for (let r = 0; r < 5; r++) {
+        const ra = (r / 5) * Math.PI * 2 + seed * 0.6 + (hash2(r, variantIdx + 7) - 0.5) * 0.35;
+        const rLen = 1.25 + hash2(r * 7, variantIdx) * 0.55;
+        woodParts.push(
+          buildTaperedTube(
+            new THREE.CatmullRomCurve3([
+              new THREE.Vector3(Math.cos(ra) * 0.22, 0.52, Math.sin(ra) * 0.22),
+              new THREE.Vector3(Math.cos(ra) * rLen * 0.58, 0.02, Math.sin(ra) * rLen * 0.58),
+              new THREE.Vector3(Math.cos(ra) * rLen, -0.74, Math.sin(ra) * rLen),
+            ]),
+            0.165,
+            0.048,
+            4,
+            5,
+            { gnarl: 0.08, seed: seed + r * 4.3, colorStart: [0.44, 0.43, 0.38], colorEnd: [0.58, 0.55, 0.49] },
+          ),
+        );
+      }
+
+      const tmpM = new THREE.Matrix4();
+      const tmpQ = new THREE.Quaternion();
+      const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+      const addOakCluster = (center: THREE.Vector3, scale: number, cSeed: number, count = 5) => {
+        for (let k = 0; k < count; k++) {
+          const yaw = cSeed * 1.1 + (k / count) * Math.PI * 2 + (hash2(cSeed, k) - 0.5) * 0.45;
+          const pitch = -0.34 + (k % 2) * 0.42 + (hash2(k, cSeed) - 0.5) * 0.28;
+          const s = buildCurvedSpray(3.05 * scale, 2.95 * scale, {
+            droop: -0.26,
+            cup: 0.32,
+            segX: 2,
+            segY: 2,
+            centered: true,
+            innerAo: 0.44 + (k % 2) * 0.14,
+            outerAo: 1.06,
+          });
+          tmpE.set(pitch, yaw, (hash2(k * 5, cSeed) - 0.5) * 0.34);
+          tmpQ.setFromEuler(tmpE);
+          tmpM.compose(
+            new THREE.Vector3(
+              center.x + Math.sin(yaw) * 0.48 * scale,
+              center.y + (k % 2 === 0 ? 0.32 : -0.18) * scale,
+              center.z + Math.cos(yaw) * 0.48 * scale,
+            ),
+            tmpQ,
+            new THREE.Vector3(1, 1, 1),
+          );
+          s.applyMatrix4(tmpM);
+          canopyParts.push(s);
+        }
+      };
+
+      const fork = trunkCurve.getPointAt(0.92);
+      const bCount = variantIdx === 1 ? 6 : 5;
+      for (let b = 0; b < bCount; b++) {
+        const ang = (b / bCount) * Math.PI * 2 + seed + (hash2(b, variantIdx) - 0.5) * 0.44;
+        const reach = (3.2 + hash2(b * 3, variantIdx + 2) * 1.65) * (variantIdx === 2 ? 0.94 : 1.04);
+        const topH = height * (0.72 + hash2(b, variantIdx + 5) * 0.26);
+        const pMid = new THREE.Vector3(fork.x + Math.cos(ang) * reach * 0.52, fork.y + (topH - fork.y) * 0.42, fork.z + Math.sin(ang) * reach * 0.52);
+        const pEnd = new THREE.Vector3(fork.x + Math.cos(ang) * reach, topH, fork.z + Math.sin(ang) * reach);
+        const limb = new THREE.CatmullRomCurve3([fork.clone(), pMid, pEnd]);
+        woodParts.push(
+          buildTaperedTube(limb, 0.18, 0.044, 6, 6, {
+            gnarl: 0.09,
+            seed: seed + b * 4.7,
+            colorStart: [0.64, 0.61, 0.56],
+            colorEnd: [0.92, 0.88, 0.82],
+          }),
+        );
+        addOakCluster(pEnd, 1.16, seed + b * 17, 5);
+
+        const sAng = ang + (b % 2 === 0 ? 0.62 : -0.62);
+        const sOrig = limb.getPointAt(0.52);
+        const sEnd = new THREE.Vector3(
+          sOrig.x + Math.cos(sAng) * reach * 0.56,
+          sOrig.y + 1.25 + hash2(b * 7, variantIdx) * 0.72,
+          sOrig.z + Math.sin(sAng) * reach * 0.56,
+        );
+        woodParts.push(buildTaperedTube(new THREE.CatmullRomCurve3([sOrig, sOrig.clone().lerp(sEnd, 0.5), sEnd]), 0.095, 0.028, 4, 5, { gnarl: 0.07, seed: seed + b * 9.3 }));
+        addOakCluster(sEnd, 0.96, seed + b * 23, 4);
+
+        const tAng = ang + (b % 2 === 0 ? -0.48 : 0.48);
+        const tOrig = limb.getPointAt(0.76);
+        const tEnd = new THREE.Vector3(
+          tOrig.x + Math.cos(tAng) * reach * 0.40,
+          tOrig.y + 0.92,
+          tOrig.z + Math.sin(tAng) * reach * 0.40,
+        );
+        woodParts.push(buildTaperedTube(new THREE.CatmullRomCurve3([tOrig, tOrig.clone().lerp(tEnd, 0.5), tEnd]), 0.056, 0.020, 3, 4, { gnarl: 0.06, seed: seed + b * 13.1 }));
+        addOakCluster(tEnd, 0.78, seed + b * 31, 3);
+      }
+      addOakCluster(new THREE.Vector3(fork.x, height * 0.70, fork.z), 1.04, seed + 71, 4);
+      addOakCluster(new THREE.Vector3(fork.x, height + 0.55, fork.z), 1.32, seed + 109, 5);
+
+      const wood = mergeGeosColor(woodParts);
+      const canopy = mergeGeosColor(canopyParts);
+      applyCrownNormals(canopy, height * 0.70, 0.58, height * 0.34, height + 2.8, 0.60, 1.08);
+      for (const g of woodParts) g.dispose();
+      for (const g of canopyParts) g.dispose();
+      return { wood, canopy };
+    };
+
+    const oakVars = [buildOakVariant(0), buildOakVariant(1), buildOakVariant(2)];
+    const OAK_PER_VAR = isSoftwareGl ? 24 : 58;
+    const oakWoodInsts = oakVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.wood, oakTrunkMat, OAK_PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+      }
+      return im;
+    });
+    const oakCanInsts = oakVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.canopy, decMat, OAK_PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.customDepthMaterial = decDepthMat;
+      }
+      return im;
+    });
+    const oakCounts = [0, 0, 0];
+    for (let i = 0; i < 950 && oakCounts[0] + oakCounts[1] + oakCounts[2] < OAK_PER_VAR * 3; i++) {
+      let rx: number;
+      let rz: number;
       if (i % 2 === 0) {
-        // Roadside verge shrubs cleanly outside guardrails
-        const u = i / SHRUB_COUNT + (hash2(i, 4.1) - 0.5) * 0.004;
+        const u = (i * 0.618033 + hash2(i, 7.1) * 0.05) % 1.0;
         const s = sampleTrackAtDistance(u * trackLength);
         const side = i % 4 === 0 ? 1 : -1;
-        const dist = halfRoadWidth + shoulderW + 2.8 + hash2(i, 5.9) * 11.5;
+        const dist = halfRoadWidth + shoulderW + 7.2 + hash2(i, 4.9) * 58;
+        rx = s.x + s.rx * side * dist;
+        rz = s.z + s.rz * side * dist;
+      } else {
+        rx = (hash2(i * 2.71, 5.13) - 0.5) * 1440;
+        rz = (hash2(i * 1.93, 3.81) - 0.5) * 1240 + 60;
+      }
+      if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
+      if (Math.sqrt(findClosestTrackPoint(rx, rz).distanceSq) < halfRoadWidth + shoulderW + 6.0) continue;
+      const y = sampleMinTerrainY(rx, rz, 1.0);
+      if (y < 0.25 || y > 68) continue;
+      const v = i % 3;
+      if (oakCounts[v] >= OAK_PER_VAR) continue;
+      const { scale: sc, ageNorm } = computeForestScale(i + 17000, rx, rz, y, 0.58, 1.94, 28);
+      const seasonal = hash2(i, 9.4);
+      const tint =
+        seasonal > 0.85
+          ? new THREE.Color().setHSL(0.10 + hash2(i, 2.3) * 0.04, 0.36, 0.68 + hash2(i, 4.1) * 0.14)
+          : new THREE.Color().setHSL(0.25 + (hash2(i, 2.3) - 0.5) * 0.06, 0.22 + hash2(i, 6.1) * 0.12, 0.84 - ageNorm * 0.18 + (hash2(i, 4.1) - 0.5) * 0.12);
+      dummy.position.set(rx, y + 0.14, rz);
+      dummy.rotation.set((hash2(i, 3.1) - 0.5) * 0.055, hash2(i, 8.2) * Math.PI * 2, (hash2(i, 5.4) - 0.5) * 0.055);
+      dummy.scale.set(sc * (0.90 + ageNorm * 0.20), sc, sc * (0.90 + ageNorm * 0.20));
+      dummy.updateMatrix();
+      const idx = oakCounts[v]++;
+      oakWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      oakCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      oakCanInsts[v].setColorAt(idx, tint);
+    }
+    for (let v = 0; v < oakVars.length; v++) {
+      for (const im of [oakWoodInsts[v], oakCanInsts[v]]) {
+        im.count = oakCounts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
+    }
+
+    // Lush Volumetric Mountain Shrubs & Forest-Edge Bushes (2 variants)
+    const shrubVars = [buildShrubVariant(0), buildShrubVariant(1)];
+    const SHRUB_PER_VAR = isSoftwareGl ? 130 : 280;
+    const shrubInsts = shrubVars.map((sg) => {
+      const im = new THREE.InstancedMesh(sg, shrubMat, SHRUB_PER_VAR);
+      if (!isSoftwareGl) im.receiveShadow = true;
+      return im;
+    });
+    const shCounts = [0, 0];
+    const totalShrubs = SHRUB_PER_VAR * 2;
+    for (let i = 0; i < totalShrubs; i++) {
+      let sx: number;
+      let sz: number;
+      if (i % 3 !== 2) {
+        // Organic verge shrubs tucked outside guardrails softening forest-to-road transition
+        const u = (i / totalShrubs + (hash2(i, 4.1) - 0.5) * 0.006 + 1) % 1;
+        const s = sampleTrackAtDistance(u * trackLength);
+        const side = i % 2 === 0 ? 1 : -1;
+        const dist = halfRoadWidth + shoulderW + 2.5 + Math.pow(hash2(i, 5.9), 0.72) * 14.5;
         sx = s.x + s.rx * side * dist;
         sz = s.z + s.rz * side * dist;
       } else {
@@ -2359,187 +3500,346 @@ export function buildFujiWorld(
         if (sz < -245 && sz > -820 && Math.abs(sx + 25) < 700) continue;
         if (Math.sqrt(findClosestTrackPoint(sx, sz).distanceSq) < halfRoadWidth + shoulderW + 3.0) continue;
       }
-      const sy = sampleMinTerrainY(sx, sz, 0.7);
-      if (sy < 0.05 || sy > 76) continue;
-      const sc = 0.68 + hash2(i, 9.2) * 0.85;
-      dummy.position.set(sx, sy - 0.18 * sc, sz);
+      const sy = sampleMinTerrainY(sx, sz, 0.75);
+      if (sy < 0.05 || sy > 78) continue;
+      const v = i % 2;
+      if (shCounts[v] >= SHRUB_PER_VAR) continue;
+      const sc = 0.68 + hash2(i, 9.2) * 0.88;
+      dummy.position.set(sx, sy - 0.14 * sc, sz);
       dummy.rotation.set(0, hash2(i, 3.3) * Math.PI * 2, 0);
-      dummy.scale.set(sc * (0.9 + hash2(i, 1.2) * 0.35), sc, sc);
+      dummy.scale.set(sc * (0.9 + hash2(i, 1.2) * 0.35), sc * (0.78 + hash2(i, 4.8) * 0.38), sc);
       dummy.updateMatrix();
-      shrubInst.setMatrixAt(shPlaced, dummy.matrix);
-      shrubInst.setColorAt(
-        shPlaced,
-        new THREE.Color().setHSL(0.24 + (hash2(i, 6.4) - 0.5) * 0.07, 0.24, 0.58 + hash2(i, 8.1) * 0.26),
+      const idx = shCounts[v]++;
+      shrubInsts[v].setMatrixAt(idx, dummy.matrix);
+      shrubInsts[v].setColorAt(
+        idx,
+        new THREE.Color().setHSL(0.24 + (hash2(i, 6.4) - 0.5) * 0.07, 0.22 + hash2(i, 2.7) * 0.10, 0.68 + hash2(i, 8.1) * 0.26),
       );
-      shPlaced++;
     }
-    shrubInst.count = shPlaced;
-    shrubInst.instanceMatrix.needsUpdate = true;
-    if (shrubInst.instanceColor) shrubInst.instanceColor.needsUpdate = true;
-    shrubInst.computeBoundingSphere();
-    group.add(shrubInst);
+    for (let v = 0; v < shrubVars.length; v++) {
+      const im = shrubInsts[v];
+      im.count = shCounts[v];
+      im.instanceMatrix.needsUpdate = true;
+      if (im.instanceColor) im.instanceColor.needsUpdate = true;
+      im.computeBoundingSphere();
+      group.add(im);
+    }
   }; // end buildBroadleafAndShrubs
 
   const buildShorelineTrees = () => {
-  // 8c. Natural Far-Shore Cypress / Cedar Treeline along Lake Kawaguchiko (matching photo shoreline!)
-  const SHORE_TREES = 200;
-  const shoreCards = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, SHORE_TREES);
-  let sPlaced = 0;
-  for (let i = 0; i < SHORE_TREES; i++) {
-    const tx = -740 + (i / SHORE_TREES) * 1480 + (hash2(i, 9.1) - 0.5) * 16;
-    const tz = -888 + (hash2(i, 4.3) - 0.5) * 34;
-    const ty = sampleMinTerrainY(tx, tz, 1.2);
-    if (ty < 0.2) continue;
-    const sc = 0.9 + hash2(i, 2.7) * 1.4;
-    dummy.position.set(tx, ty + 6.2 * sc, tz);
-    dummy.rotation.set(0, hash2(i, 1.8) * Math.PI, 0);
-    dummy.scale.set(sc * 1.1, sc, 1);
-    dummy.updateMatrix();
-    shoreCards.setMatrixAt(sPlaced, dummy.matrix);
-    shoreCards.setColorAt(sPlaced, new THREE.Color(0.26, 0.32, 0.31));
-    sPlaced++;
-  }
-  shoreCards.count = sPlaced;
-  shoreCards.instanceMatrix.needsUpdate = true;
-  if (shoreCards.instanceColor) shoreCards.instanceColor.needsUpdate = true;
-  shoreCards.computeBoundingSphere();
-  group.add(shoreCards);
-
+    // 8c. Far-Shore Lake Kawaguchiko Conifer Treeline using real 3D cedar silhouettes (reflected cleanly in lake!)
+    const SHORE_PER_VAR = isSoftwareGl ? 60 : 105;
+    const shoreWoodInsts = farCedarVars.map((v) => new THREE.InstancedMesh(v.wood, trunkMat, SHORE_PER_VAR));
+    const shoreCanInsts = farCedarVars.map((v) => new THREE.InstancedMesh(v.canopy, cedarCardMat, SHORE_PER_VAR));
+    const counts = [0, 0];
+    const total = SHORE_PER_VAR * 2;
+    for (let i = 0; i < total; i++) {
+      const tx = -740 + (i / total) * 1480 + (hash2(i, 9.1) - 0.5) * 18;
+      const tz = -888 + (hash2(i, 4.3) - 0.5) * 38;
+      const ty = sampleMinTerrainY(tx, tz, 1.2);
+      if (ty < 0.2) continue;
+      const v = i % 2;
+      if (counts[v] >= SHORE_PER_VAR) continue;
+      const sc = 0.95 + hash2(i, 2.7) * 1.35;
+      dummy.position.set(tx, ty + 0.1, tz);
+      dummy.rotation.set(0, hash2(i, 1.8) * Math.PI * 2, 0);
+      dummy.scale.set(sc * 1.08, sc, sc * 1.08);
+      dummy.updateMatrix();
+      const idx = counts[v]++;
+      shoreWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      shoreCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      shoreCanInsts[v].setColorAt(
+        idx,
+        new THREE.Color().setHSL(0.32 + (hash2(i, 5.1) - 0.5) * 0.05, 0.16, 0.44 + hash2(i, 6.2) * 0.16),
+      );
+    }
+    for (let v = 0; v < farCedarVars.length; v++) {
+      for (const im of [shoreWoodInsts[v], shoreCanInsts[v]]) {
+        im.count = counts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
+    }
   }; // end buildShorelineTrees
 
+  // 8d. High-Detail Japanese Cherry Blossom (Sakura / Yamazakura) — 4 Spreading Organic Variants
+  const buildSakuraVariant = (variantIdx: number): { wood: THREE.BufferGeometry; canopy: THREE.BufferGeometry } => {
+    const seed = variantIdx * 19.3 + 3.1;
+    const isTallMountain = variantIdx === 2;
+    const isCascading = variantIdx === 3;
+    const forkH = variantIdx === 0 ? 3.3 : variantIdx === 1 ? 2.9 : isTallMountain ? 4.4 : 3.6;
+    const woodParts: THREE.BufferGeometry[] = [];
+    const canopyParts: THREE.BufferGeometry[] = [];
+    const leanX = variantIdx === 0 ? 0.48 : variantIdx === 1 ? -0.44 : variantIdx === 2 ? 0.22 : -0.62;
+    const leanZ = variantIdx === 0 ? -0.22 : variantIdx === 1 ? 0.34 : variantIdx === 2 ? -0.18 : 0.28;
+
+    const trunkCurve = new THREE.CatmullRomCurve3([
+      new THREE.Vector3(0, -1.35, 0),
+      new THREE.Vector3(leanX * 0.4, forkH * 0.44, leanZ * 0.35),
+      new THREE.Vector3(leanX, forkH, leanZ),
+    ]);
+    woodParts.push(
+      buildTaperedTube(trunkCurve, isCascading ? 0.42 : 0.37, 0.17, 9, 8, {
+        rootFlare: 0.29,
+        rootLobes: 5,
+        gnarl: 0.10,
+        seed,
+        uvU: 1.6,
+        uvVScale: 0.42,
+        colorStart: [0.46, 0.40, 0.38],
+        colorEnd: [0.84, 0.74, 0.70],
+      }),
+    );
+
+    // 4 gnarled exposed sakura surface root spurs gripping the roadside slope
+    for (let r = 0; r < 4; r++) {
+      const ra = (r / 4) * Math.PI * 2 + seed * 0.6 + (hash2(r, variantIdx + 3) - 0.5) * 0.42;
+      const rLen = 1.05 + hash2(r * 5, variantIdx) * 0.48;
+      woodParts.push(
+        buildTaperedTube(
+          new THREE.CatmullRomCurve3([
+            new THREE.Vector3(Math.cos(ra) * 0.18, 0.42, Math.sin(ra) * 0.18),
+            new THREE.Vector3(Math.cos(ra) * rLen * 0.56, -0.04, Math.sin(ra) * rLen * 0.56),
+            new THREE.Vector3(Math.cos(ra) * rLen, -0.68, Math.sin(ra) * rLen),
+          ]),
+          0.135,
+          0.042,
+          4,
+          5,
+          { gnarl: 0.08, seed: seed + r * 3.9, colorStart: [0.44, 0.39, 0.37], colorEnd: [0.62, 0.54, 0.51] },
+        ),
+      );
+    }
+
+    const tmpM = new THREE.Matrix4();
+    const tmpQ = new THREE.Quaternion();
+    const tmpE = new THREE.Euler(0, 0, 0, 'YXZ');
+
+    const addBlossomCloud = (center: THREE.Vector3, scale: number, bSeed: number) => {
+      // 5-layer luminous blossom cloud (shaded rose underside + airy sunlit outer puffs + domed crown)
+      for (let k = 0; k < 5; k++) {
+        const yaw = bSeed + (k / 5) * Math.PI * 2;
+        const isLower = k === 0;
+        const isCrown = k === 4;
+        const sScale = isCrown ? 0.80 : isLower ? 0.94 : 1.0;
+        const s = buildCurvedSpray(3.2 * scale * sScale, 3.0 * scale * sScale, {
+          droop: isLower ? -0.40 : isCrown ? -0.18 : -0.32,
+          cup: 0.30,
+          segX: 2,
+          segY: 2,
+          centered: true,
+          innerAo: isLower ? 0.56 : isCrown ? 0.80 : 0.66,
+          outerAo: isLower ? 0.90 : 1.08,
+        });
+        tmpE.set(isCrown ? 0.02 : isLower ? -0.16 : 0.16 - (k % 2) * 0.14, yaw, (k - 2) * 0.14);
+        tmpQ.setFromEuler(tmpE);
+        tmpM.compose(
+          new THREE.Vector3(
+            center.x + (isCrown ? 0 : Math.sin(yaw) * 0.38 * scale),
+            center.y + (isLower ? -0.14 : isCrown ? 0.48 : (k - 1) * 0.12) * scale,
+            center.z + (isCrown ? 0 : Math.cos(yaw) * 0.38 * scale),
+          ),
+          tmpQ,
+          new THREE.Vector3(1, 1, 1),
+        );
+        s.applyMatrix4(tmpM);
+        canopyParts.push(s);
+      }
+    };
+
+    const forkPt = trunkCurve.getPointAt(0.92);
+    const limbs = isCascading ? 6 : 5;
+    for (let b = 0; b < limbs; b++) {
+      const ang = (b / limbs) * Math.PI * 2 + seed + (hash2(b, variantIdx) - 0.5) * 0.44;
+      const reach = (isCascading ? 2.85 : 2.45) + hash2(b * 3, variantIdx + 5) * 1.18;
+      const pMid = new THREE.Vector3(forkPt.x + Math.cos(ang) * reach * 0.52, forkPt.y + (isTallMountain ? 1.35 : 1.05), forkPt.z + Math.sin(ang) * reach * 0.52);
+      const pEnd = new THREE.Vector3(forkPt.x + Math.cos(ang) * reach, forkPt.y + (isCascading ? 1.45 : 1.85) + hash2(b, variantIdx) * 0.70, forkPt.z + Math.sin(ang) * reach);
+      const lCurve = new THREE.CatmullRomCurve3([forkPt.clone(), pMid, pEnd]);
+      woodParts.push(
+        buildTaperedTube(lCurve, 0.14, 0.036, 6, 6, {
+          gnarl: 0.08,
+          seed: seed + b * 3.1,
+          colorStart: [0.58, 0.52, 0.49],
+          colorEnd: [0.84, 0.74, 0.70],
+        }),
+      );
+      addBlossomCloud(pEnd, 0.96 + hash2(b, seed) * 0.22, seed + b * 7);
+
+      // Crooked secondary sakura limb fork showing graceful dark cherry bark beneath blossoms
+      const subAng = ang + (b % 2 === 0 ? 0.62 : -0.62);
+      const subStart = lCurve.getPointAt(0.55);
+      const subEnd = new THREE.Vector3(
+        subStart.x + Math.cos(subAng) * reach * 0.56,
+        subStart.y + (isCascading ? 0.92 : 1.18),
+        subStart.z + Math.sin(subAng) * reach * 0.56,
+      );
+      woodParts.push(
+        buildTaperedTube(new THREE.CatmullRomCurve3([subStart, subStart.clone().lerp(subEnd, 0.5), subEnd]), 0.075, 0.024, 4, 5, { gnarl: 0.06, seed: seed + b * 8.1 }),
+      );
+      addBlossomCloud(subEnd, 0.80, seed + b * 19 + 3);
+
+      // Delicate tertiary blossom branchlet on outer sweeping limbs
+      if (b % 2 === 0 || isCascading) {
+        const tAng = ang + (b % 2 === 0 ? -0.45 : 0.45);
+        const tOrig = lCurve.getPointAt(0.78);
+        const tEnd = new THREE.Vector3(
+          tOrig.x + Math.cos(tAng) * reach * 0.36,
+          tOrig.y + (isCascading ? 0.22 : 0.76),
+          tOrig.z + Math.sin(tAng) * reach * 0.36,
+        );
+        woodParts.push(buildTaperedTube(new THREE.CatmullRomCurve3([tOrig, tOrig.clone().lerp(tEnd, 0.5), tEnd]), 0.044, 0.018, 3, 4, { gnarl: 0.05, seed: seed + b * 11.7 }));
+        addBlossomCloud(tEnd, 0.62, seed + b * 27);
+      }
+    }
+    addBlossomCloud(new THREE.Vector3(forkPt.x, forkPt.y + (isTallMountain ? 2.75 : 2.35), forkPt.z), 1.14, seed + 41);
+
+    const wood = mergeGeosColor(woodParts);
+    const canopy = mergeGeosColor(canopyParts);
+    applyCrownNormals(canopy, forkPt.y + 1.5, 0.54, forkPt.y - 0.2, forkPt.y + 4.8, 0.70, 1.07);
+    for (const g of woodParts) g.dispose();
+    for (const g of canopyParts) g.dispose();
+    return { wood, canopy };
+  };
+
   const buildSakuraAndUnderbrush = () => {
-  // 8d. Natural Branched Sakura Cherry Blossom Trees (soft muted matte blossoms!)
-  const SAKURA_COUNT = 112;
-  const sakTrunkGeo = regGeo(new THREE.CylinderGeometry(0.18, 0.36, 4.4, 7));
-  const sakBranchGeo = regGeo(new THREE.CylinderGeometry(0.07, 0.15, 2.9, 5));
-  const sakCardGeo = regGeo(new THREE.PlaneGeometry(5.8, 4.6));
-  const sakCardMat = regMat(
-    new THREE.MeshStandardMaterial({
-      map: textures.sakuraBlossomMap,
-      alphaTest: 0.40,
-      side: THREE.DoubleSide,
-      roughness: 1.0,
-      metalness: 0.0,
-      envMapIntensity: 0.0,
-    }),
-  );
+    const sakVars = [buildSakuraVariant(0), buildSakuraVariant(1), buildSakuraVariant(2), buildSakuraVariant(3)];
+    const PER_VAR = isSoftwareGl ? 24 : 52;
+    const sakWoodInsts = sakVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.wood, cherryTrunkMat, PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+      }
+      return im;
+    });
+    const sakCanInsts = sakVars.map((v) => {
+      const im = new THREE.InstancedMesh(v.canopy, sakCardMat, PER_VAR);
+      if (!isSoftwareGl) {
+        im.castShadow = true;
+        im.receiveShadow = true;
+        im.customDepthMaterial = sakDepthMat;
+      }
+      return im;
+    });
+    const counts = [0, 0, 0, 0];
+    const total = PER_VAR * 4;
+    for (let i = 0; i < total * 2 && counts[0] + counts[1] + counts[2] + counts[3] < total; i++) {
+      let sx: number;
+      let sz: number;
+      if (i % 3 !== 2) {
+        // Scenic sakura framing along the mountain touge circuit
+        const u = (i * 0.618033 + hash2(i, 4.1) * 0.04) % 1.0;
+        const s = sampleTrackAtDistance(u * trackLength);
+        const side = i % 2 === 0 ? 1 : -1;
+        const dist = halfRoadWidth + shoulderW + 5.6 + hash2(i, 6.9) * 14.5;
+        sx = s.x + s.rx * side * dist;
+        sz = s.z + s.rz * side * dist;
+      } else {
+        // Natural wild mountain cherry (Yamazakura) groves dotting lower green slopes
+        sx = (hash2(i * 2.29, 3.17) - 0.5) * 1180;
+        sz = (hash2(i * 1.71, 6.83) - 0.5) * 1020 + 60;
+        if (sz < -245 && sz > -820 && Math.abs(sx + 25) < 700) continue;
+        if (Math.sqrt(findClosestTrackPoint(sx, sz).distanceSq) < halfRoadWidth + shoulderW + 5.8) continue;
+      }
+      const groundY = sampleMinTerrainY(sx, sz, 0.85);
+      if (groundY < 0.15 || groundY > 56) continue;
+      const v = i % 4;
+      if (counts[v] >= PER_VAR) continue;
+      const { scale: sc, ageNorm } = computeForestScale(i + 21000, sx, sz, groundY, 0.58, 1.76, 26);
+      const yaw = hash2(i, 1.9) * Math.PI * 2;
+      // Subtle natural blossom variation from pearl blush white to warm rose-pink
+      const tint = new THREE.Color().setHSL(0.955 + (hash2(i, 6.2) - 0.5) * 0.03, 0.08 + hash2(i, 4.4) * 0.08, 0.94 - ageNorm * 0.06 + (hash2(i, 3.1) - 0.5) * 0.06);
 
-  const sakTrunks = new THREE.InstancedMesh(sakTrunkGeo, trunkMat, SAKURA_COUNT);
-  const sakLimbA = new THREE.InstancedMesh(sakBranchGeo, trunkMat, SAKURA_COUNT);
-  const sakLimbB = new THREE.InstancedMesh(sakBranchGeo, trunkMat, SAKURA_COUNT);
-  const sakCardsA = new THREE.InstancedMesh(sakCardGeo, sakCardMat, SAKURA_COUNT);
-  const sakCardsB = new THREE.InstancedMesh(sakCardGeo, sakCardMat, SAKURA_COUNT);
-  const sakCardsC = new THREE.InstancedMesh(sakCardGeo, sakCardMat, SAKURA_COUNT);
-
-  let sakPlaced = 0;
-  for (let i = 0; i < SAKURA_COUNT; i++) {
-    const u = i / SAKURA_COUNT;
-    const s = sampleTrackAtDistance(u * trackLength);
-    const side = i % 2 === 0 ? 1 : -1;
-    const dist = halfRoadWidth + shoulderW + 4.4 + hash2(i, 4.1) * 9.5;
-    const sx = s.x + s.rx * side * dist;
-    const sz = s.z + s.rz * side * dist;
-    const groundY = sampleMinTerrainY(sx, sz, 0.7);
-    if (groundY < 0.15) continue;
-    const sy = groundY - 0.75;
-    const sc = 0.80 + hash2(i, 8.7) * 0.50;
-    const yaw = hash2(i, 1.9) * Math.PI * 2;
-    const tint = new THREE.Color().setHSL(0.95 + (hash2(i, 6.2) - 0.5) * 0.02, 0.08, 0.86);
-
-    dummy.rotation.set(0.03, yaw, 0.06);
-    dummy.scale.set(sc, sc, sc);
-    dummy.position.set(sx, sy + 2.1 * sc, sz);
-    dummy.updateMatrix();
-    sakTrunks.setMatrixAt(sakPlaced, dummy.matrix);
-
-    dummy.position.set(sx + Math.cos(yaw) * 0.72 * sc, sy + 4.1 * sc, sz + Math.sin(yaw) * 0.72 * sc);
-    dummy.rotation.set(0.22, yaw, -0.58);
-    dummy.updateMatrix();
-    sakLimbA.setMatrixAt(sakPlaced, dummy.matrix);
-
-    dummy.position.set(sx - Math.cos(yaw) * 0.72 * sc, sy + 4.0 * sc, sz - Math.sin(yaw) * 0.72 * sc);
-    dummy.rotation.set(-0.22, yaw, 0.58);
-    dummy.updateMatrix();
-    sakLimbB.setMatrixAt(sakPlaced, dummy.matrix);
-
-    dummy.position.set(sx, sy + 5.15 * sc, sz);
-    dummy.rotation.set(0.20, yaw, 0);
-    dummy.updateMatrix();
-    sakCardsA.setMatrixAt(sakPlaced, dummy.matrix);
-    sakCardsA.setColorAt(sakPlaced, tint);
-
-    dummy.rotation.set(-0.16, yaw + Math.PI / 3, 0.08);
-    dummy.updateMatrix();
-    sakCardsB.setMatrixAt(sakPlaced, dummy.matrix);
-    sakCardsB.setColorAt(sakPlaced, tint);
-
-    dummy.rotation.set(0.14, yaw + (Math.PI * 2) / 3, -0.06);
-    dummy.updateMatrix();
-    sakCardsC.setMatrixAt(sakPlaced, dummy.matrix);
-    sakCardsC.setColorAt(sakPlaced, tint);
-
-    sakPlaced++;
-  }
-  for (const im of [sakTrunks, sakLimbA, sakLimbB, sakCardsA, sakCardsB, sakCardsC]) {
-    im.count = sakPlaced;
-    im.instanceMatrix.needsUpdate = true;
-    if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.computeBoundingSphere();
-    group.add(im);
-  }
-
+      dummy.position.set(sx, groundY + 0.08, sz);
+      dummy.rotation.set((hash2(i, 5.2) - 0.5) * 0.065, yaw, (hash2(i, 6.7) - 0.5) * 0.065);
+      dummy.scale.set(sc * (0.88 + ageNorm * 0.18), sc, sc * (0.88 + ageNorm * 0.18));
+      dummy.updateMatrix();
+      const idx = counts[v]++;
+      sakWoodInsts[v].setMatrixAt(idx, dummy.matrix);
+      sakCanInsts[v].setMatrixAt(idx, dummy.matrix);
+      sakCanInsts[v].setColorAt(idx, tint);
+    }
+    for (let v = 0; v < sakVars.length; v++) {
+      for (const im of [sakWoodInsts[v], sakCanInsts[v]]) {
+        im.count = counts[v];
+        im.instanceMatrix.needsUpdate = true;
+        if (im.instanceColor) im.instanceColor.needsUpdate = true;
+        im.computeBoundingSphere();
+        group.add(im);
+      }
+    }
   }; // end buildSakuraAndUnderbrush
 
   const buildGrassRocksFernsSigns = () => {
-  // 8e. Dense Japanese Roadside Wild Grass, Susuki Plumes & Underbrush
-  const GRASS_COUNT = isSoftwareGl ? 420 : 1100;
-  const grassGeo = regGeo(new THREE.PlaneGeometry(1.9, 1.35));
-  const grassMat = regMat(
-    new THREE.MeshStandardMaterial({
-      map: textures.grassTuftMap,
-      alphaTest: 0.34,
-      side: THREE.DoubleSide,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.0,
-    }),
+  // 8e. Dense Curved 3D Japanese Roadside Wild Grass / Susuki Clumps (zero flat X-quads!)
+  const GRASS_COUNT = isSoftwareGl ? 460 : 1200;
+  const gClumpParts: THREE.BufferGeometry[] = [];
+  for (let k = 0; k < 3; k++) {
+    const gp = new THREE.PlaneGeometry(1.75, 1.25, 1, 3);
+    const gpPos = gp.attributes.position as THREE.BufferAttribute;
+    const gpCols = new Float32Array(gpPos.count * 3);
+    for (let v = 0; v < gpPos.count; v++) {
+      const ly = gpPos.getY(v) + 0.625; // 0..1.25
+      const t = THREE.MathUtils.clamp(ly / 1.25, 0, 1);
+      gpPos.setY(v, ly);
+      gpPos.setZ(v, Math.pow(t, 1.65) * 0.34);
+      const ao = 0.55 + t * 0.50;
+      gpCols[v * 3] = ao;
+      gpCols[v * 3 + 1] = ao;
+      gpCols[v * 3 + 2] = ao;
+    }
+    gp.setAttribute('color', new THREE.BufferAttribute(gpCols, 3));
+    gp.computeVertexNormals();
+    gp.rotateY((k * Math.PI * 2) / 3);
+    gClumpParts.push(gp);
+  }
+  const grassClumpGeo = mergeGeosColor(gClumpParts);
+  for (const gp of gClumpParts) gp.dispose();
+
+  const grassMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.grassTuftMap,
+        alphaTest: 0.30,
+        side: THREE.DoubleSide,
+        vertexColors: true,
+        roughness: 0.94,
+        metalness: 0.0,
+        envMapIntensity: 0.08,
+      }),
+    ),
+    0.10, 1.85, 0.0, 1.25, 0.24,
   );
-  const grassA = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
-  const grassB = new THREE.InstancedMesh(grassGeo, grassMat, GRASS_COUNT);
+  const grassInst = new THREE.InstancedMesh(grassClumpGeo, grassMat, GRASS_COUNT);
   let gPlaced = 0;
   for (let i = 0; i < GRASS_COUNT; i++) {
-    const u = (i / GRASS_COUNT) + (hash2(i, 1.1) - 0.5) * 0.002;
+    const u = (i / GRASS_COUNT + (hash2(i, 1.1) - 0.5) * 0.002 + 1) % 1;
     const s = sampleTrackAtDistance(u * trackLength);
     const side = i % 2 === 0 ? 1 : -1;
-    const dist = halfRoadWidth + shoulderW + 1.8 + hash2(i, 3.7) * 10.5;
+    const dist = halfRoadWidth + shoulderW + 1.6 + Math.pow(hash2(i, 3.7), 0.78) * 12.5;
     const gx = s.x + s.rx * side * dist;
     const gz = s.z + s.rz * side * dist;
     const gy = sampleRenderedTerrainY(gx, gz);
     if (gy < -0.2) continue;
-    const sc = 0.72 + hash2(i, 5.9) * 1.18;
+    const sc = 0.68 + hash2(i, 5.9) * 1.15;
     const yaw = hash2(i, 7.2) * Math.PI * 2;
-    const tint = new THREE.Color().setHSL(0.22 + (hash2(i, 4.4) - 0.5) * 0.07, 0.21, 0.64 + hash2(i, 2.2) * 0.24);
+    const tint = new THREE.Color().setHSL(0.22 + (hash2(i, 4.4) - 0.5) * 0.07, 0.20, 0.70 + hash2(i, 2.2) * 0.26);
 
-    dummy.position.set(gx, gy + 0.42 * sc, gz);
-    dummy.scale.set(sc * 1.15, sc, 1);
+    dummy.position.set(gx, gy - 0.08 * sc, gz);
+    dummy.scale.set(sc * (0.95 + hash2(i, 6.1) * 0.30), sc, sc);
     dummy.rotation.set(0, yaw, 0);
     dummy.updateMatrix();
-    grassA.setMatrixAt(gPlaced, dummy.matrix);
-    grassA.setColorAt(gPlaced, tint);
-
-    dummy.rotation.set(0, yaw + Math.PI * 0.5, 0);
-    dummy.updateMatrix();
-    grassB.setMatrixAt(gPlaced, dummy.matrix);
-    grassB.setColorAt(gPlaced, tint);
+    grassInst.setMatrixAt(gPlaced, dummy.matrix);
+    grassInst.setColorAt(gPlaced, tint);
     gPlaced++;
   }
-  for (const im of [grassA, grassB]) {
-    im.count = gPlaced;
-    im.instanceMatrix.needsUpdate = true;
-    if (im.instanceColor) im.instanceColor.needsUpdate = true;
-    im.computeBoundingSphere();
-    group.add(im);
-  }
+  grassInst.count = gPlaced;
+  grassInst.instanceMatrix.needsUpdate = true;
+  if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
+  grassInst.computeBoundingSphere();
+  group.add(grassInst);
 
   // 8f. Multi-Variant Weathered Basalt / Granite Rock Outcrops & Geological Talus Clusters
   const makeSculptedRockGeo = (seed: number, stretchY: number, flatLedge: number): THREE.BufferGeometry => {
@@ -2660,17 +3960,20 @@ export function buildFujiWorld(
     fg.rotateY((f / 6) * Math.PI * 2 + (f % 2) * 0.18);
     frondGeos.push(fg);
   }
-  const fernClumpGeo = mergeGeos(frondGeos);
+  const fernClumpGeo = mergeGeosColor(frondGeos);
   for (const fg of frondGeos) fg.dispose();
-  const fernMat = regMat(
-    new THREE.MeshStandardMaterial({
-      map: textures.fernFrondMap,
-      alphaTest: 0.32,
-      side: THREE.DoubleSide,
-      roughness: 0.96,
-      metalness: 0.0,
-      envMapIntensity: 0.0,
-    }),
+  const fernMat = enhanceFoliageMaterial(
+    regMat(
+      new THREE.MeshStandardMaterial({
+        map: textures.fernFrondMap,
+        alphaTest: 0.30,
+        side: THREE.DoubleSide,
+        roughness: 0.92,
+        metalness: 0.0,
+        envMapIntensity: 0.09,
+      }),
+    ),
+    0.08, 1.45, 0.0, 0.75, 0.26,
   );
   const FERN_COUNT = isSoftwareGl ? 190 : 420;
   const fernInst = new THREE.InstancedMesh(fernClumpGeo, fernMat, FERN_COUNT);
@@ -2896,6 +4199,9 @@ export function buildFujiWorld(
       mistMat.uniforms.uOpacity.value = THREE.MathUtils.lerp(0.32, 0.16, nightFactor);
       textures.waterRippleMap.offset.x = (elapsed * 0.012) % 1;
       textures.waterRippleMap.offset.y = (elapsed * 0.004) % 1;
+      for (const u of windTimeUniforms) {
+        u.value = elapsed;
+      }
     },
     getProgressiveTasks,
     startProgressiveLoading,

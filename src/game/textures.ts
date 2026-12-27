@@ -203,6 +203,19 @@ export interface ProceduralTextureSet {
   soilNormal: THREE.CanvasTexture;
   barkMap: THREE.CanvasTexture;
   barkNormal: THREE.CanvasTexture;
+  barkRoughness: THREE.CanvasTexture;
+  pineBarkMap: THREE.CanvasTexture;
+  pineBarkNormal: THREE.CanvasTexture;
+  pineBarkRoughness: THREE.CanvasTexture;
+  broadleafBarkMap: THREE.CanvasTexture;
+  broadleafBarkNormal: THREE.CanvasTexture;
+  broadleafBarkRoughness: THREE.CanvasTexture;
+  oakBarkMap: THREE.CanvasTexture;
+  oakBarkNormal: THREE.CanvasTexture;
+  oakBarkRoughness: THREE.CanvasTexture;
+  cherryBarkMap: THREE.CanvasTexture;
+  cherryBarkNormal: THREE.CanvasTexture;
+  cherryBarkRoughness: THREE.CanvasTexture;
   cedarBoughMap: THREE.CanvasTexture;
   pineNeedleFanMap: THREE.CanvasTexture;
   deciduousLeafMap: THREE.CanvasTexture;
@@ -1460,229 +1473,635 @@ export function createProceduralTextures(
   const soilMap = reg(configureTexture(new THREE.CanvasTexture(slC), aniso, true, 16, 16));
   const soilNormal = rgbaToNormal(slbd, ENV_SZ, ENV_SZ, 3.2, 16, 16);
 
-  // 13. Deeply Furrowed Japanese Cedar & Red Pine Bark + Real Normal Map
-  const [bkC, bkCtx] = makeCanvas(512, 512);
-  const [bkB, bkbCtx] = makeCanvas(512, 512);
-  bkCtx.fillStyle = '#1b1410';
-  bkCtx.fillRect(0, 0, 512, 512);
-  bkbCtx.fillStyle = '#1c1c1c';
-  bkbCtx.fillRect(0, 0, 512, 512);
-  for (let row = 0; row < 32; row++) {
-    const pyBase = (row / 32) * 512;
-    const cols = 12;
-    for (let col = 0; col < cols; col++) {
-      const px = ((col + (row % 2) * 0.5) / cols) * 512 + (rng() - 0.5) * 14;
-      const py = pyBase + (rng() - 0.5) * 7;
-      const rw = 11 + rng() * 9;
-      const rh = 18 + rng() * 14;
-      const shade = 68 + ((rng() * 52) | 0);
-      const gr = bkCtx.createRadialGradient(px - rw * 0.2, py - rh * 0.2, 2, px, py, Math.max(rw, rh));
-      gr.addColorStop(0, `rgb(${shade + 26},${shade + 13},${shade + 3})`);
-      gr.addColorStop(0.75, `rgb(${shade + 4},${shade - 3},${shade - 9})`);
-      gr.addColorStop(1, '#201510');
-      bkCtx.fillStyle = gr;
-      bkCtx.beginPath();
-      bkCtx.ellipse(px, py, rw, rh, (rng() - 0.5) * 0.16, 0, Math.PI * 2);
-      bkCtx.fill();
+  // 13. Deeply Vertically Furrowed Japanese Cedar (Sugi) & Red Pine Bark + Matching Normal Map
+  const smoothstep = (e0: number, e1: number, x: number): number => {
+    const t = Math.max(0, Math.min(1, (x - e0) / (e1 - e0)));
+    return t * t * (3 - 2 * t);
+  };
+  const BK_SZ = isSoft ? 256 : 512;
+  const [bkC, bkCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const bkImg = bkCtx.createImageData(BK_SZ, BK_SZ);
+  const bkd = bkImg.data;
+  const bkBump = new Uint8ClampedArray(BK_SZ * BK_SZ * 4);
+  const [bkRC, bkRCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const bkRImg = bkRCtx.createImageData(BK_SZ, BK_SZ);
+  const bkRd = bkRImg.data;
+  for (let y = 0; y < BK_SZ; y++) {
+    const v = y / BK_SZ;
+    const row = y * BK_SZ;
+    for (let x = 0; x < BK_SZ; x++) {
+      const u = x / BK_SZ;
+      // Domain-warped vertical fibrous ridges (zero polka dots!)
+      const warp = tileFbm(u * 2.0, v * 1.0, 6, 3, 211) * 0.088;
+      const uW = (u + warp + 1.0) % 1.0;
+      const ridgeBroad = tileFbm(uW * 3.0, v * 0.36, 12, 4, 307);
+      const ridgeFine = tileFbm(uW * 6.0, v * 0.85, 24, 3, 419);
+      const fiber = tileNoise(uW * 5.0, v * 0.45, 48, 521);
+      // Carve deep dark vertical furrows between shredded cedar bark strips
+      const furrowRaw = Math.sin(uW * Math.PI * 2 * 14 + ridgeBroad * 5.4);
+      const strip = Math.pow(Math.max(0, 0.5 + 0.5 * furrowRaw), 0.72);
+      const peelEdge = smoothstep(0.54, 0.86, strip) * (0.75 + 0.25 * fiber);
+      const crossCrack = smoothstep(0.60, 0.85, tileFbm(u * 2.5, v * 3.8, 10, 3, 613));
+      const height = Math.max(0, Math.min(1, strip * 0.56 + ridgeBroad * 0.22 + ridgeFine * 0.14 + fiber * 0.09 + peelEdge * 0.08 - crossCrack * 0.26));
+      // Subtle mossy/lichen tint inside damp crevices
+      const mossPatch = smoothstep(0.58, 0.80, tileFbm(u, v, 5, 3, 709)) * (1.0 - strip * 0.62);
 
-      const bg = bkbCtx.createRadialGradient(px, py, 2, px, py, Math.max(rw, rh));
-      bg.addColorStop(0, '#ededed');
-      bg.addColorStop(0.72, '#a8a8a8');
-      bg.addColorStop(1, '#1a1a1a');
-      bkbCtx.fillStyle = bg;
-      bkbCtx.beginPath();
-      bkbCtx.ellipse(px, py, rw, rh, (rng() - 0.5) * 0.16, 0, Math.PI * 2);
-      bkbCtx.fill();
+      const creviceAo = 0.24 + height * 0.90;
+      const warmth = 0.86 + ridgeBroad * 0.24;
+      let r = (108 * warmth + ridgeFine * 20 + peelEdge * 14) * creviceAo;
+      let g = (76 * warmth + ridgeFine * 13 + peelEdge * 9) * creviceAo;
+      let b = (55 * (0.88 + ridgeFine * 0.18)) * creviceAo;
+      // Blend earthy olive-moss flecks into damp crevices
+      r = r * (1 - mossPatch * 0.48) + 48 * mossPatch * 0.48;
+      g = g * (1 - mossPatch * 0.48) + 64 * mossPatch * 0.48;
+      b = b * (1 - mossPatch * 0.48) + 34 * mossPatch * 0.48;
+
+      const idx = (row + x) << 2;
+      bkd[idx] = Math.min(255, Math.max(10, r | 0));
+      bkd[idx + 1] = Math.min(255, Math.max(8, g | 0));
+      bkd[idx + 2] = Math.min(255, Math.max(7, b | 0));
+      bkd[idx + 3] = 255;
+      bkBump[idx] = Math.min(255, Math.max(0, (height * 255) | 0));
+
+      // Roughness: deep crevices & moss are velvety matte (0.98), weathered outer bark ridges slightly crisper (0.74)
+      const roughVal = Math.max(0.70, Math.min(0.99, 0.97 - peelEdge * 0.21 - height * 0.06 + mossPatch * 0.12));
+      const rv = (roughVal * 255) | 0;
+      bkRd[idx] = rv;
+      bkRd[idx + 1] = rv;
+      bkRd[idx + 2] = rv;
+      bkRd[idx + 3] = 255;
     }
   }
-  const barkMap = reg(configureTexture(new THREE.CanvasTexture(bkC), aniso, true, 1, 3));
-  const barkNormal = heightToNormal(bkB, 3.8, 1, 3);
+  bkCtx.putImageData(bkImg, 0, 0);
+  bkRCtx.putImageData(bkRImg, 0, 0);
+  const barkMap = reg(configureTexture(new THREE.CanvasTexture(bkC), aniso, true, 1, 2.6));
+  const barkNormal = rgbaToNormal(bkBump, BK_SZ, BK_SZ, 5.4, 1, 2.6);
+  const barkRoughness = reg(configureTexture(new THREE.CanvasTexture(bkRC), aniso, false, 1, 2.6));
 
-  // 13b. High-Detail Japanese Cedar (Sugi) Feathered Needle Bough Card (alpha-cutout)
-  const CED_SZ = isSoft ? 256 : 384;
-  const cedScale = CED_SZ / 256;
-  const [cedC, cedCtx] = makeCanvas(CED_SZ, CED_SZ);
-  cedCtx.clearRect(0, 0, CED_SZ, CED_SZ);
+  // 13a1. Distinct Japanese Red Pine (Akamatsu) Flaky Plated Bark + Normal + Roughness
+  const [pbC, pbCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const pbImg = pbCtx.createImageData(BK_SZ, BK_SZ);
+  const pbd = pbImg.data;
+  const pbBump = new Uint8ClampedArray(BK_SZ * BK_SZ * 4);
+  const [pbRC, pbRCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const pbRImg = pbRCtx.createImageData(BK_SZ, BK_SZ);
+  const pbRd = pbRImg.data;
+  for (let y = 0; y < BK_SZ; y++) {
+    const v = y / BK_SZ;
+    const row = y * BK_SZ;
+    for (let x = 0; x < BK_SZ; x++) {
+      const u = x / BK_SZ;
+      const wX = tileFbm(u * 2.0, v * 1.5, 6, 3, 1217) * 0.075;
+      const wY = tileFbm(u * 1.5, v * 2.0, 6, 3, 1279) * 0.065;
+      const uu = (u + wX + 1.0) % 1.0;
+      const vv = (v + wY + 1.0) % 1.0;
+      // Elongated irregular scaly bark plates separated by deep dark fissures
+      const plateV = Math.abs(Math.sin(uu * Math.PI * 2 * 6.5 + tileFbm(uu, vv, 5, 2, 1301) * 3.8));
+      const plateH = Math.abs(Math.sin(vv * Math.PI * 2 * 4.0 + tileFbm(uu * 2.0, vv, 6, 2, 1361) * 2.6));
+      const plateMask = smoothstep(0.14, 0.36, plateV) * smoothstep(0.12, 0.34, plateH);
+      const grain = tileFbm(uu * 5.0, vv * 1.2, 22, 3, 1427);
+      const flake = tileNoise(uu * 3.0, vv * 2.0, 32, 1493);
+      const height = Math.max(0, Math.min(1, plateMask * (0.58 + grain * 0.26 + flake * 0.14) + 0.08 * grain));
+      // Reddish-cinnamon outer plates vs dark charcoal-umber fissures
+      const redTone = smoothstep(0.28, 0.82, tileFbm(u, v * 1.4, 5, 3, 1559));
+      const flakeHighlight = smoothstep(0.60, 0.90, plateMask * (0.6 + flake * 0.4));
+      const ao = 0.18 + height * 0.94;
+      const baseR = (112 + redTone * 44 + flakeHighlight * 18 + grain * 16) * ao;
+      const baseG = (70 + redTone * 16 + flakeHighlight * 8 + grain * 11) * ao;
+      const baseB = (50 + flake * 8 + flakeHighlight * 4) * ao;
+      const idx = (row + x) << 2;
+      pbd[idx] = Math.min(255, Math.max(10, baseR | 0));
+      pbd[idx + 1] = Math.min(255, Math.max(8, baseG | 0));
+      pbd[idx + 2] = Math.min(255, Math.max(6, baseB | 0));
+      pbd[idx + 3] = 255;
+      pbBump[idx] = Math.min(255, Math.max(0, (height * 255) | 0));
+
+      const roughVal = Math.max(0.65, Math.min(0.99, 0.98 - plateMask * 0.24 - flakeHighlight * 0.08));
+      const rv = (roughVal * 255) | 0;
+      pbRd[idx] = rv;
+      pbRd[idx + 1] = rv;
+      pbRd[idx + 2] = rv;
+      pbRd[idx + 3] = 255;
+    }
+  }
+  pbCtx.putImageData(pbImg, 0, 0);
+  pbRCtx.putImageData(pbRImg, 0, 0);
+  const pineBarkMap = reg(configureTexture(new THREE.CanvasTexture(pbC), aniso, true, 1, 2.4));
+  const pineBarkNormal = rgbaToNormal(pbBump, BK_SZ, BK_SZ, 5.2, 1, 2.4);
+  const pineBarkRoughness = reg(configureTexture(new THREE.CanvasTexture(pbRC), aniso, false, 1, 2.4));
+
+  // 13a2. Broadleaf / Sakura Grey-Brown Bark with Subtle Horizontal Lenticels + Roughness
+  const [bbC, bbCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const bbImg = bbCtx.createImageData(BK_SZ, BK_SZ);
+  const bbd = bbImg.data;
+  const bbBump = new Uint8ClampedArray(BK_SZ * BK_SZ * 4);
+  const [bbRC, bbRCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const bbRImg = bbRCtx.createImageData(BK_SZ, BK_SZ);
+  const bbRd = bbRImg.data;
+  for (let y = 0; y < BK_SZ; y++) {
+    const v = y / BK_SZ;
+    const row = y * BK_SZ;
+    for (let x = 0; x < BK_SZ; x++) {
+      const u = x / BK_SZ;
+      const mottle = tileFbm(u * 2.0, v * 2.0, 8, 4, 809);
+      const fine = tileFbm(u * 4.0, v * 1.4, 24, 3, 883);
+      const vCrack = Math.pow(tileFbm(u * 3.0, v * 0.6, 16, 3, 947), 2.1);
+      const lenticel = Math.pow(Math.max(0, Math.sin(v * Math.PI * 2 * 26 + mottle * 3.2)), 11.0)
+        * smoothstep(0.42, 0.72, tileNoise(u * 2.0, v * 6.0, 12, 991));
+      const lichen = smoothstep(0.64, 0.84, tileFbm(u * 1.5, v * 1.5, 6, 3, 1021));
+      const h = Math.max(0, Math.min(1, 0.56 + mottle * 0.24 + fine * 0.14 - vCrack * 0.40 + lenticel * 0.24));
+      const ao = 0.38 + h * 0.72;
+      let r = (94 + lenticel * 26 + mottle * 18) * ao;
+      let g = (84 + lenticel * 20 + mottle * 16) * ao;
+      let b = (74 + lenticel * 14 + mottle * 12) * ao;
+      r = r * (1 - lichen * 0.46) + 112 * lichen * 0.46;
+      g = g * (1 - lichen * 0.46) + 118 * lichen * 0.46;
+      b = b * (1 - lichen * 0.46) + 92 * lichen * 0.46;
+      const idx = (row + x) << 2;
+      bbd[idx] = Math.min(255, Math.max(14, r | 0));
+      bbd[idx + 1] = Math.min(255, Math.max(12, g | 0));
+      bbd[idx + 2] = Math.min(255, Math.max(10, b | 0));
+      bbd[idx + 3] = 255;
+      bbBump[idx] = Math.min(255, Math.max(0, (h * 255) | 0));
+
+      // Smooth grey beech/sakura bark bands slightly lower roughness than cracks & pale lichen
+      const roughVal = Math.max(0.68, Math.min(0.99, 0.86 + vCrack * 0.14 + lichen * 0.10 - lenticel * 0.12 - mottle * 0.06));
+      const rv = (roughVal * 255) | 0;
+      bbRd[idx] = rv;
+      bbRd[idx + 1] = rv;
+      bbRd[idx + 2] = rv;
+      bbRd[idx + 3] = 255;
+    }
+  }
+  bbCtx.putImageData(bbImg, 0, 0);
+  bbRCtx.putImageData(bbRImg, 0, 0);
+  const broadleafBarkMap = reg(configureTexture(new THREE.CanvasTexture(bbC), aniso, true, 1, 2.2));
+  const broadleafBarkNormal = rgbaToNormal(bbBump, BK_SZ, BK_SZ, 3.8, 1, 2.2);
+  const broadleafBarkRoughness = reg(configureTexture(new THREE.CanvasTexture(bbRC), aniso, false, 1, 2.2));
+
+  // 13a3. Deeply Blocky Diamond-Furrowed Japanese Mountain Oak (Mizunara) Bark + Normal + Roughness
+  const [obC, obCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const obImg = obCtx.createImageData(BK_SZ, BK_SZ);
+  const obd = obImg.data;
+  const obBump = new Uint8ClampedArray(BK_SZ * BK_SZ * 4);
+  const [obRC, obRCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const obRImg = obRCtx.createImageData(BK_SZ, BK_SZ);
+  const obRd = obRImg.data;
+  for (let y = 0; y < BK_SZ; y++) {
+    const v = y / BK_SZ;
+    const row = y * BK_SZ;
+    for (let x = 0; x < BK_SZ; x++) {
+      const u = x / BK_SZ;
+      const warp = tileFbm(u * 2.0, v * 1.5, 6, 3, 1607) * 0.08;
+      const uW = (u + warp + 1.0) % 1.0;
+      const d1 = Math.abs(Math.sin((uW * 7.0 + v * 3.0) * Math.PI * 2 + tileFbm(u, v, 6, 2, 1663) * 2.8));
+      const d2 = Math.abs(Math.sin((uW * 7.0 - v * 3.0) * Math.PI * 2 + tileFbm(u, v, 6, 2, 1721) * 2.8));
+      const ridge = smoothstep(0.10, 0.50, d1 * 0.62 + d2 * 0.48);
+      const grain = tileFbm(uW * 5.0, v * 0.85, 22, 3, 1787);
+      const micro = tileNoise(uW * 4.0, v * 2.0, 40, 1823);
+      const moss = smoothstep(0.60, 0.82, tileFbm(u, v, 5, 3, 1871)) * (1.0 - ridge * 0.65);
+      const h = Math.max(0, Math.min(1, ridge * (0.58 + grain * 0.28 + micro * 0.14)));
+      const ao = 0.20 + h * 0.92;
+      let r = (92 + ridge * 24 + grain * 18) * ao;
+      let g = (80 + ridge * 19 + grain * 15) * ao;
+      let b = (66 + ridge * 14 + grain * 12) * ao;
+      r = r * (1 - moss * 0.45) + 64 * moss * 0.45;
+      g = g * (1 - moss * 0.45) + 78 * moss * 0.45;
+      b = b * (1 - moss * 0.45) + 44 * moss * 0.45;
+      const idx = (row + x) << 2;
+      obd[idx] = Math.min(255, Math.max(10, r | 0));
+      obd[idx + 1] = Math.min(255, Math.max(9, g | 0));
+      obd[idx + 2] = Math.min(255, Math.max(8, b | 0));
+      obd[idx + 3] = 255;
+      obBump[idx] = Math.min(255, Math.max(0, (h * 255) | 0));
+      const roughVal = Math.max(0.70, Math.min(0.99, 0.98 - ridge * 0.20 - micro * 0.05 + moss * 0.10));
+      const rv = (roughVal * 255) | 0;
+      obRd[idx] = rv; obRd[idx + 1] = rv; obRd[idx + 2] = rv; obRd[idx + 3] = 255;
+    }
+  }
+  obCtx.putImageData(obImg, 0, 0);
+  obRCtx.putImageData(obRImg, 0, 0);
+  const oakBarkMap = reg(configureTexture(new THREE.CanvasTexture(obC), aniso, true, 1, 2.5));
+  const oakBarkNormal = rgbaToNormal(obBump, BK_SZ, BK_SZ, 5.6, 1, 2.5);
+  const oakBarkRoughness = reg(configureTexture(new THREE.CanvasTexture(obRC), aniso, false, 1, 2.5));
+
+  // 13a4. Smooth Glossy Dark Mahogany Cherry Blossom (Sakura) Bark with Crisp Horizontal Lenticel Bands
+  const [sakBkC, sakBkCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const sakBkImg = sakBkCtx.createImageData(BK_SZ, BK_SZ);
+  const sakBkd = sakBkImg.data;
+  const sakBkBump = new Uint8ClampedArray(BK_SZ * BK_SZ * 4);
+  const [sakBkRC, sakBkRCtx] = makeCanvas(BK_SZ, BK_SZ);
+  const sakBkRImg = sakBkRCtx.createImageData(BK_SZ, BK_SZ);
+  const sakBkRd = sakBkRImg.data;
+  for (let y = 0; y < BK_SZ; y++) {
+    const v = y / BK_SZ;
+    const row = y * BK_SZ;
+    for (let x = 0; x < BK_SZ; x++) {
+      const u = x / BK_SZ;
+      const mottle = tileFbm(u * 2.0, v * 2.0, 8, 4, 1913);
+      const fine = tileFbm(u * 4.0, v * 1.6, 20, 3, 1979);
+      // Signature horizontal raised amber-grey cherry bark lenticels wrapping around the trunk
+      const bandPhase = Math.sin(v * Math.PI * 2 * 22 + mottle * 2.4);
+      const lenticel = Math.pow(Math.max(0, bandPhase), 9.0) * smoothstep(0.32, 0.72, tileNoise(u * 1.5, v * 8.0, 10, 2027));
+      const bandEdge = Math.pow(Math.max(0, bandPhase), 18.0);
+      const vPeel = Math.pow(tileFbm(u * 2.5, v * 0.8, 12, 3, 2081), 2.8);
+      const lichen = smoothstep(0.68, 0.86, tileFbm(u * 1.6, v * 1.6, 6, 3, 2131));
+      const h = Math.max(0, Math.min(1, 0.48 + mottle * 0.18 + fine * 0.10 + lenticel * 0.34 - vPeel * 0.28));
+      const ao = 0.42 + h * 0.66;
+      let r = (76 + mottle * 20 + lenticel * 62) * ao;
+      let g = (52 + mottle * 14 + lenticel * 48) * ao;
+      let b = (47 + mottle * 12 + lenticel * 36) * ao;
+      r = r * (1 - lichen * 0.44) + 102 * lichen * 0.44;
+      g = g * (1 - lichen * 0.44) + 108 * lichen * 0.44;
+      b = b * (1 - lichen * 0.44) + 86 * lichen * 0.44;
+      const idx = (row + x) << 2;
+      sakBkd[idx] = Math.min(255, Math.max(12, r | 0));
+      sakBkd[idx + 1] = Math.min(255, Math.max(10, g | 0));
+      sakBkd[idx + 2] = Math.min(255, Math.max(9, b | 0));
+      sakBkd[idx + 3] = 255;
+      sakBkBump[idx] = Math.min(255, Math.max(0, (h * 255) | 0));
+      // Smooth cherry bark bands reflect subtle natural daylight sheen (0.62), while lenticels/lichen are matte (0.94)
+      const roughVal = Math.max(0.60, Math.min(0.98, 0.66 + lenticel * 0.22 + bandEdge * 0.08 + vPeel * 0.22 + lichen * 0.18));
+      const rv = (roughVal * 255) | 0;
+      sakBkRd[idx] = rv; sakBkRd[idx + 1] = rv; sakBkRd[idx + 2] = rv; sakBkRd[idx + 3] = 255;
+    }
+  }
+  sakBkCtx.putImageData(sakBkImg, 0, 0);
+  sakBkRCtx.putImageData(sakBkRImg, 0, 0);
+  const cherryBarkMap = reg(configureTexture(new THREE.CanvasTexture(sakBkC), aniso, true, 1, 2.3));
+  const cherryBarkNormal = rgbaToNormal(sakBkBump, BK_SZ, BK_SZ, 4.2, 1, 2.3);
+  const cherryBarkRoughness = reg(configureTexture(new THREE.CanvasTexture(sakBkRC), aniso, false, 1, 2.3));
+
+  // 13b. Photorealistic Japanese Cedar (Sugi) Feathered Needle Bough Spray (alpha-cutout)
+  // Built from woody branching sub-shoots & hundreds of fine individual conifer needles
+  const FOL_SZ = isSoft ? 256 : 512;
+  const fScale = FOL_SZ / 256;
+  const drawNeedleTuft = (
+    ctx: CanvasRenderingContext2D,
+    cx: number,
+    cy: number,
+    baseAngle: number,
+    spread: number,
+    count: number,
+    lenMin: number,
+    lenMax: number,
+    width: number,
+    seed: number,
+    rBase: number,
+    gBase: number,
+    bBase: number,
+    sunBias: number,
+  ) => {
+    for (let i = 0; i < count; i++) {
+      const f = i / Math.max(1, count - 1) - 0.5;
+      const ang = baseAngle + f * spread + (hash2D(seed + i * 1.7, 3.1) - 0.5) * 0.24;
+      const len = lenMin + hash2D(seed + i * 2.3, 5.7) * (lenMax - lenMin);
+      const ex = cx + Math.cos(ang) * len;
+      const ey = cy + Math.sin(ang) * len;
+      const shade = Math.max(0.38, Math.min(1.22, sunBias + hash2D(seed + i, 8.9) * 0.34 - Math.abs(f) * 0.08));
+      ctx.strokeStyle = `rgb(${Math.min(255, Math.round(rBase * shade))},${Math.min(255, Math.round(gBase * shade))},${Math.min(255, Math.round(bBase * shade))})`;
+      ctx.lineWidth = width * (0.78 + hash2D(i, seed) * 0.45);
+      ctx.beginPath();
+      ctx.moveTo(cx, cy);
+      ctx.quadraticCurveTo(
+        cx + Math.cos(ang + 0.08) * len * 0.55,
+        cy + Math.sin(ang + 0.08) * len * 0.55,
+        ex,
+        ey,
+      );
+      ctx.stroke();
+    }
+  };
+
+  const [cedC, cedCtx] = makeCanvas(FOL_SZ, FOL_SZ);
+  cedCtx.clearRect(0, 0, FOL_SZ, FOL_SZ);
   cedCtx.save();
-  cedCtx.scale(cedScale, cedScale);
-  cedCtx.strokeStyle = '#2d1f15';
-  cedCtx.lineWidth = 5.5;
+  cedCtx.scale(fScale, fScale);
   cedCtx.lineCap = 'round';
+  // Central drooping woody shoot (bottom -> tip)
+  cedCtx.strokeStyle = '#332318';
+  cedCtx.lineWidth = 4.6;
   cedCtx.beginPath();
-  cedCtx.moveTo(128, 250);
-  cedCtx.lineTo(128, 20);
+  cedCtx.moveTo(128, 252);
+  cedCtx.quadraticCurveTo(125, 160, 130, 18);
   cedCtx.stroke();
-  for (let b = 0; b < 17; b++) {
-    const t = b / 16;
-    const by = 232 - t * 194;
-    const reach = (1 - Math.pow(t, 1.12)) * 102 + 20;
+  // Branching lateral shoots + dense fine feathered Sugi scale-needle clusters
+  for (let b = 0; b < 18; b++) {
+    const t = b / 17;
+    const by = 240 - t * 204;
+    const env = Math.sin(Math.pow(1 - t, 0.72) * Math.PI * 0.58) * 1.05;
+    const reach = (18 + env * 94) * (0.86 + hash2D(b, 1.9) * 0.24);
     for (const side of [-1, 1]) {
-      const ex = 128 + side * reach * (0.82 + hash2D(b, side + 4) * 0.24);
-      const ey = by - 10 - (1 - t) * 18 + hash2D(b, side + 8) * 14;
-      cedCtx.strokeStyle = '#281b12';
-      cedCtx.lineWidth = 3.0 - t * 1.4;
+      const angLat = side > 0 ? -0.42 + t * 0.14 : Math.PI + 0.42 - t * 0.14;
+      const len = reach * (0.84 + hash2D(b, side + 7.2) * 0.30);
+      const ex = 128 + Math.cos(angLat) * len;
+      const ey = by + Math.sin(angLat) * len * 0.78;
+      // Dark woody lateral stem
+      cedCtx.strokeStyle = '#2d1f15';
+      cedCtx.lineWidth = Math.max(1.2, 2.8 - t * 1.6);
       cedCtx.beginPath();
       cedCtx.moveTo(128, by);
-      cedCtx.quadraticCurveTo(128 + side * reach * 0.45, by - 4, ex, ey);
+      cedCtx.quadraticCurveTo((128 + ex) * 0.5, (by + ey) * 0.5 + 4, ex, ey);
       cedCtx.stroke();
-      const fronds = 18 + Math.floor((1 - t) * 12);
-      for (let f = 0; f < fronds; f++) {
-        const ft = f / (fronds - 1);
-        const fx = 128 + side * reach * ft * (0.9 + hash2D(b * 17 + f, 1.2) * 0.14);
-        const fy = by - ft * (by - ey) + (hash2D(b * 17 + f, 2.5) - 0.5) * 13;
-        const nLen = (14 + hash2D(b * 19 + f, 3.8) * 15) * (0.68 + (1 - t) * 0.36);
-        const nWid = 4.2 + hash2D(b * 19 + f, 4.1) * 4.2;
-        const ang = (side > 0 ? -0.35 : Math.PI + 0.35) + (hash2D(b * 23 + f, 5.2) - 0.5) * 1.3;
-        const sun = 0.48 + ft * 0.42 + t * 0.20;
-        const r = Math.min(255, Math.round(35 * sun + hash2D(f, b) * 11));
-        const g = Math.min(255, Math.round(74 * sun + hash2D(b, f) * 18));
-        const bl = Math.min(255, Math.round(36 * sun + 7));
-        cedCtx.save();
-        cedCtx.translate(fx, fy);
-        cedCtx.rotate(ang);
-        cedCtx.fillStyle = `rgb(${r},${g},${bl})`;
-        cedCtx.beginPath();
-        cedCtx.ellipse(nLen * 0.4, 0, nLen * 0.55, nWid, 0, 0, Math.PI * 2);
-        cedCtx.fill();
-        cedCtx.restore();
+      // Secondary sub-branchlets radiating finely from lateral shoot
+      const subCount = 4 + Math.floor((1 - t) * 5);
+      for (let s = 0; s < subCount; s++) {
+        const st = 0.12 + (s / Math.max(1, subCount - 1)) * 0.88;
+        const sx = 128 + (ex - 128) * st;
+        const sy = by + (ey - by) * st + Math.sin(st * Math.PI) * 2.5;
+        const subSun = 0.46 + st * 0.48 + t * 0.16;
+        // Back shadowed needles
+        drawNeedleTuft(
+          cedCtx, sx, sy, angLat + side * 0.38, 1.25, 8, 9, 20, 2.0,
+          b * 37 + s * 11 + side * 3, 28, 56, 29, subSun * 0.72,
+        );
+        // Forward sunlit feathery foliage needles
+        drawNeedleTuft(
+          cedCtx, sx, sy, angLat - side * 0.22, 1.38, 10, 10, 22, 1.65,
+          b * 53 + s * 19 + side * 7, 46, 86, 40, subSun * 1.02,
+        );
       }
+      // Feather tip spray with crisp sunlit new-growth tips
+      drawNeedleTuft(
+        cedCtx, ex, ey, angLat, 1.18, 10, 9, 18, 1.5,
+        b * 71 + side * 13, 62, 106, 47, 0.92 + t * 0.18,
+      );
+      drawNeedleTuft(
+        cedCtx, ex, ey, angLat - side * 0.1, 0.72, 5, 7, 13, 1.25,
+        b * 97 + side * 17, 78, 122, 54, 1.02 + t * 0.14,
+      );
     }
   }
-  for (let i = 0; i < 24; i++) {
-    const a = -Math.PI * 0.5 + (hash2D(i, 9.1) - 0.5) * 1.4;
-    const len = 13 + hash2D(i, 4.4) * 14;
-    cedCtx.fillStyle = `rgb(${40 + (i % 10)},${84 + (i % 18)},${42})`;
-    cedCtx.beginPath();
-    cedCtx.ellipse(128 + Math.cos(a) * len * 0.55, 26 + Math.sin(a) * len * 0.55, 8.5, 3.8, a, 0, Math.PI * 2);
-    cedCtx.fill();
-  }
+  // Crown apex needle plume with fresh sunlit tips
+  drawNeedleTuft(cedCtx, 130, 26, -Math.PI * 0.5, 1.75, 20, 12, 26, 1.65, 901, 56, 98, 44, 0.98);
+  drawNeedleTuft(cedCtx, 130, 20, -Math.PI * 0.5, 1.15, 9, 9, 18, 1.25, 947, 76, 122, 52, 1.08);
   cedCtx.restore();
   const cedarBoughMap = reg(
     configureTexture(new THREE.CanvasTexture(cedC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 13c. Deciduous Broadleaf Crown Spray & Dense Mountain Shrub Foliage Cards (alpha-cutout)
-  const [decC, decCtx] = makeCanvas(CED_SZ, CED_SZ);
-  decCtx.clearRect(0, 0, CED_SZ, CED_SZ);
+  // 13c. Realistic Japanese Broadleaf (Beech / Oak / Maple) Twig & Serrated Leaf Spray (alpha-cutout)
+  const drawLeafShape = (
+    ctx: CanvasRenderingContext2D,
+    x: number,
+    y: number,
+    rot: number,
+    len: number,
+    wid: number,
+    r: number,
+    g: number,
+    b: number,
+  ) => {
+    ctx.save();
+    ctx.translate(x, y);
+    ctx.rotate(rot);
+    // Pointed ovate broadleaf silhouette with subtle edge irregularity
+    const grad = ctx.createLinearGradient(0, 0, len, 0);
+    grad.addColorStop(0, `rgb(${Math.max(10, Math.round(r * 0.68))},${Math.max(14, Math.round(g * 0.68))},${Math.max(8, Math.round(b * 0.68))})`);
+    grad.addColorStop(0.55, `rgb(${Math.min(255, Math.round(r))},${Math.min(255, Math.round(g))},${Math.min(255, Math.round(b))})`);
+    grad.addColorStop(1, `rgb(${Math.min(255, Math.round(r * 1.18))},${Math.min(255, Math.round(g * 1.16))},${Math.min(255, Math.round(b * 1.05))})`);
+    ctx.fillStyle = grad;
+    ctx.beginPath();
+    ctx.moveTo(0, 0);
+    ctx.bezierCurveTo(len * 0.22, -wid * 0.95, len * 0.68, -wid * 0.82, len, 0);
+    ctx.bezierCurveTo(len * 0.68, wid * 0.82, len * 0.22, wid * 0.95, 0, 0);
+    ctx.fill();
+    // Subtle central midrib + paired lateral leaf veins
+    ctx.strokeStyle = `rgba(${Math.min(255, Math.round(r * 1.30))},${Math.min(255, Math.round(g * 1.28))},${Math.min(255, Math.round(b * 1.12))},0.50)`;
+    ctx.lineWidth = Math.max(0.5, wid * 0.08);
+    ctx.beginPath();
+    ctx.moveTo(len * 0.08, 0);
+    ctx.lineTo(len * 0.84, 0);
+    for (let v = 1; v <= 3; v++) {
+      const vx = len * (0.20 + v * 0.17);
+      const vw = wid * (v === 2 ? 0.56 : 0.42);
+      ctx.moveTo(vx, 0);
+      ctx.lineTo(vx + len * 0.11, -vw);
+      ctx.moveTo(vx, 0);
+      ctx.lineTo(vx + len * 0.11, vw);
+    }
+    ctx.stroke();
+    ctx.restore();
+  };
+
+  const [decC, decCtx] = makeCanvas(FOL_SZ, FOL_SZ);
+  decCtx.clearRect(0, 0, FOL_SZ, FOL_SZ);
   decCtx.save();
-  decCtx.scale(cedScale, cedScale);
-  decCtx.strokeStyle = '#332419';
-  decCtx.lineWidth = 4.2;
+  decCtx.scale(fScale, fScale);
   decCtx.lineCap = 'round';
-  decCtx.beginPath();
-  decCtx.moveTo(128, 246);
-  decCtx.quadraticCurveTo(124, 174, 130, 108);
-  decCtx.moveTo(127, 186);
-  decCtx.quadraticCurveTo(86, 152, 54, 114);
-  decCtx.moveTo(129, 166);
-  decCtx.quadraticCurveTo(170, 134, 204, 102);
-  decCtx.moveTo(129, 128);
-  decCtx.lineTo(94, 68);
-  decCtx.moveTo(130, 120);
-  decCtx.lineTo(166, 66);
-  decCtx.stroke();
-  for (let i = 0; i < 165; i++) {
-    const a = hash2D(i, 2.1) * Math.PI * 2;
-    const rad = Math.pow(hash2D(i, 4.7), 0.65) * 96;
-    const lx = 128 + Math.cos(a) * rad;
-    const ly = 114 + Math.sin(a) * rad * 0.82;
-    const sun = 0.44 + (1 - ly / 225) * 0.48 + hash2D(i, 6.1) * 0.14;
-    const lr = 7 + hash2D(i, 7.9) * 8;
-    const lw = 4.5 + hash2D(i, 8.3) * 4.5;
-    const rot = a + (hash2D(i, 3.3) - 0.5) * 1.4;
-    decCtx.save();
-    decCtx.translate(lx, ly);
-    decCtx.rotate(rot);
-    decCtx.fillStyle = `rgb(${Math.min(255, Math.round(52 * sun))},${Math.min(255, Math.round(92 * sun))},${Math.min(255, Math.round(38 * sun))})`;
+  // Organic forked woody twigs radiating inside the leaf cluster
+  const decTwigs = [
+    [128, 246, 122, 168, 128, 86],
+    [124, 198, 82, 162, 42, 118],
+    [126, 182, 168, 146, 212, 108],
+    [126, 138, 86, 102, 56, 62],
+    [127, 132, 166, 94, 196, 56],
+    [90, 152, 66, 118, 46, 86],
+    [164, 140, 186, 104, 210, 74],
+  ];
+  for (let t = 0; t < decTwigs.length; t++) {
+    const [x0, y0, cx, cy, x1, y1] = decTwigs[t];
+    decCtx.strokeStyle = t < 3 ? '#3a2b1e' : '#433325';
+    decCtx.lineWidth = t === 0 ? 4.0 : t < 3 ? 2.6 : 1.7;
     decCtx.beginPath();
-    decCtx.ellipse(0, 0, lr, lw, 0, 0, Math.PI * 2);
-    decCtx.fill();
-    decCtx.restore();
+    decCtx.moveTo(x0, y0);
+    decCtx.quadraticCurveTo(cx, cy, x1, y1);
+    decCtx.stroke();
+  }
+  // Clustered natural foliage lobes around twigs (leaving airy daylight gaps!)
+  const decClusterCenters = [
+    [128, 72, 44], [62, 102, 38], [192, 92, 40], [82, 58, 32],
+    [174, 54, 34], [96, 136, 36], [160, 132, 36], [128, 128, 40],
+    [46, 124, 28], [210, 114, 28],
+  ];
+  // Pass 1: shadowed inner leaves for natural depth
+  for (let c = 0; c < decClusterCenters.length; c++) {
+    const [ccx, ccy, rad] = decClusterCenters[c];
+    for (let i = 0; i < 18; i++) {
+      const a = hash2D(c * 31 + i, 1.4) * Math.PI * 2;
+      const rr = Math.pow(hash2D(c * 29 + i, 2.7), 0.72) * rad * 0.85;
+      const lx = ccx + Math.cos(a) * rr;
+      const ly = ccy + Math.sin(a) * rr * 0.85;
+      const len = 14 + hash2D(c + i * 7, 4.1) * 14;
+      const wid = len * (0.34 + hash2D(i, c + 3) * 0.14);
+      const sun = 0.44 + (1 - ly / 240) * 0.28 + hash2D(i, c * 11) * 0.10;
+      drawLeafShape(decCtx, lx, ly, a + (hash2D(i, 9.2) - 0.5) * 1.1, len, wid, 48 * sun, 82 * sun, 38 * sun);
+    }
+  }
+  // Pass 2: sunlit outer leaves with subtle chlorophyll variation
+  for (let c = 0; c < decClusterCenters.length; c++) {
+    const [ccx, ccy, rad] = decClusterCenters[c];
+    for (let i = 0; i < 14; i++) {
+      const a = hash2D(c * 43 + i, 5.1) * Math.PI * 2;
+      const rr = Math.pow(hash2D(c * 41 + i, 6.3), 0.55) * rad;
+      const lx = ccx + Math.cos(a) * rr;
+      const ly = ccy + Math.sin(a) * rr * 0.85;
+      const len = 13 + hash2D(c * 5 + i, 7.9) * 13;
+      const wid = len * (0.32 + hash2D(c, i + 4) * 0.15);
+      const sun = 0.72 + (1 - ly / 220) * 0.34 + hash2D(i * 3, c) * 0.16;
+      const warmShift = (hash2D(i * 7, c * 13) - 0.5) * 18;
+      drawLeafShape(
+        decCtx, lx, ly, a + (hash2D(i, 4.8) - 0.5) * 1.2, len, wid,
+        66 * sun + warmShift, 108 * sun + warmShift * 0.35, 44 * sun,
+      );
+    }
+    // Pass 3: crisp bright outer shoot-tip leaves catching sky & sun
+    for (let i = 0; i < 4; i++) {
+      const a = hash2D(c * 71 + i, 8.7) * Math.PI * 2;
+      const rr = rad * (0.68 + hash2D(i, c * 17) * 0.30);
+      const lx = ccx + Math.cos(a) * rr;
+      const ly = ccy + Math.sin(a) * rr * 0.85;
+      const len = 11 + hash2D(c + i * 3, 9.1) * 9;
+      drawLeafShape(decCtx, lx, ly, a + (hash2D(i, 2.2) - 0.5) * 0.7, len, len * 0.36, 98, 138, 60);
+    }
   }
   decCtx.restore();
   const deciduousLeafMap = reg(
     configureTexture(new THREE.CanvasTexture(decC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  const [bshC, bshCtx] = makeCanvas(256, 256);
-  bshCtx.clearRect(0, 0, 256, 256);
-  for (let i = 0; i < 140; i++) {
-    const a = hash2D(i, 9.2) * Math.PI * 2;
-    const rad = Math.pow(hash2D(i, 5.4), 0.68) * 94;
-    const bx = 128 + Math.cos(a) * rad;
-    const by = 148 + Math.sin(a) * rad * 0.72;
-    if (by > 246) continue;
-    const sun = 0.42 + (1 - (by - 40) / 210) * 0.50;
-    const sz = 7 + hash2D(i, 1.7) * 9;
-    bshCtx.fillStyle = `rgb(${Math.round(48 * sun + (i % 7))},${Math.round(88 * sun + (i % 12))},${Math.round(34 * sun)})`;
+  // Dense Mountain Shrub Foliage Card (radiating woody stems + layered pointed broadleaf/azalea leaves)
+  const BSH_SZ = isSoft ? 256 : 384;
+  const bScale = BSH_SZ / 256;
+  const [bshC, bshCtx] = makeCanvas(BSH_SZ, BSH_SZ);
+  bshCtx.clearRect(0, 0, BSH_SZ, BSH_SZ);
+  bshCtx.save();
+  bshCtx.scale(bScale, bScale);
+  bshCtx.lineCap = 'round';
+  for (let s = 0; s < 9; s++) {
+    const spread = (s / 8 - 0.5) * 185;
+    bshCtx.strokeStyle = '#33261a';
+    bshCtx.lineWidth = 2.6;
     bshCtx.beginPath();
-    bshCtx.ellipse(bx, by, sz, sz * 0.68, a, 0, Math.PI * 2);
-    bshCtx.fill();
+    bshCtx.moveTo(128 + spread * 0.16, 252);
+    bshCtx.quadraticCurveTo(128 + spread * 0.55, 190, 128 + spread, 88 + Math.abs(spread) * 0.42);
+    bshCtx.stroke();
   }
+  for (let i = 0; i < 210; i++) {
+    const a = -Math.PI + hash2D(i, 9.2) * Math.PI;
+    const rad = Math.pow(hash2D(i, 5.4), 0.62) * 108;
+    const bx = 128 + Math.cos(a) * rad * 1.02;
+    const by = 228 + Math.sin(a) * rad * 1.25;
+    if (by > 250 || by < 24 || bx < 10 || bx > 246) continue;
+    const heightLight = 1.0 - (by - 30) / 220;
+    const sun = 0.42 + heightLight * 0.58 + (hash2D(i, 2.3) - 0.5) * 0.18;
+    const len = 12 + hash2D(i, 1.7) * 13;
+    const wid = len * 0.40;
+    drawLeafShape(
+      bshCtx, bx, by, a + (hash2D(i, 4.4) - 0.5) * 1.3, len, wid,
+      54 * sun + (i % 7), 94 * sun + (i % 10), 40 * sun,
+    );
+  }
+  bshCtx.restore();
   const bushFoliageMap = reg(
     configureTexture(new THREE.CanvasTexture(bshC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 13d. Rich Natural Sakura Blossom Spray Card (muted organic petals + dark twigs)
-  const [sk2C, sk2Ctx] = makeCanvas(256, 256);
-  sk2Ctx.clearRect(0, 0, 256, 256);
-  sk2Ctx.strokeStyle = '#332018';
-  sk2Ctx.lineWidth = 4.5;
+  // 13d. High-Detail Natural Sakura Blossom Spray Card (forked cherry twigs + two-pass shaded/sunlit notched petals + buds)
+  const [sk2C, sk2Ctx] = makeCanvas(FOL_SZ, FOL_SZ);
+  sk2Ctx.clearRect(0, 0, FOL_SZ, FOL_SZ);
+  sk2Ctx.save();
+  sk2Ctx.scale(fScale, fScale);
   sk2Ctx.lineCap = 'round';
-  sk2Ctx.beginPath();
-  sk2Ctx.moveTo(128, 240);
-  sk2Ctx.quadraticCurveTo(122, 165, 132, 92);
-  sk2Ctx.moveTo(126, 178);
-  sk2Ctx.quadraticCurveTo(84, 146, 48, 108);
-  sk2Ctx.moveTo(129, 156);
-  sk2Ctx.quadraticCurveTo(176, 128, 212, 96);
-  sk2Ctx.moveTo(130, 118);
-  sk2Ctx.lineTo(94, 62);
-  sk2Ctx.moveTo(132, 112);
-  sk2Ctx.lineTo(172, 58);
-  sk2Ctx.stroke();
-  for (let i = 0; i < 95; i++) {
-    const a = hash2D(i, 1.1) * Math.PI * 2;
-    const r = 10 + Math.pow(hash2D(i, 2.2), 0.72) * 102;
-    const px = 128 + Math.cos(a) * r;
-    const py = 114 + Math.sin(a) * r * 0.72;
-    const rad = 5.5 + hash2D(i, 3.3) * 8.5;
-    const palette = ['#d89aaa', '#e5b8c5', '#ebd0d8', '#c97e92'];
-    sk2Ctx.fillStyle = palette[i % palette.length];
-    for (let p = 0; p < 5; p++) {
-      const pa = (p / 5) * Math.PI * 2 + hash2D(i, p) * 0.4;
-      sk2Ctx.beginPath();
-      sk2Ctx.arc(px + Math.cos(pa) * rad * 0.55, py + Math.sin(pa) * rad * 0.55, rad * 0.52, 0, Math.PI * 2);
-      sk2Ctx.fill();
-    }
-    sk2Ctx.fillStyle = '#8e3a54';
+  const sakTwigs = [
+    [128, 248, 118, 174, 130, 78, 4.4],
+    [124, 188, 78, 150, 36, 108, 2.9],
+    [126, 168, 178, 132, 222, 92, 2.9],
+    [128, 128, 88, 92, 62, 50, 2.1],
+    [130, 122, 170, 84, 198, 48, 2.1],
+    [82, 146, 56, 118, 38, 86, 1.5],
+    [172, 138, 196, 106, 214, 72, 1.5],
+  ];
+  for (const [x0, y0, cx, cy, x1, y1, lw] of sakTwigs) {
+    sk2Ctx.strokeStyle = lw > 2.5 ? '#2e1e1a' : '#3a2722';
+    sk2Ctx.lineWidth = lw;
     sk2Ctx.beginPath();
-    sk2Ctx.arc(px, py, rad * 0.2, 0, Math.PI * 2);
-    sk2Ctx.fill();
+    sk2Ctx.moveTo(x0, y0);
+    sk2Ctx.quadraticCurveTo(cx, cy, x1, y1);
+    sk2Ctx.stroke();
   }
+  const drawSakuraFlower = (px: number, py: number, petalLen: number, fillCol: string, centerCol: string, seedV: number) => {
+    sk2Ctx.fillStyle = fillCol;
+    for (let p = 0; p < 5; p++) {
+      const pa = (p / 5) * Math.PI * 2 + hash2D(seedV, p) * 0.35;
+      sk2Ctx.save();
+      sk2Ctx.translate(px, py);
+      sk2Ctx.rotate(pa);
+      sk2Ctx.beginPath();
+      sk2Ctx.ellipse(petalLen * 0.66, 0, petalLen * 0.56, petalLen * 0.37, 0, 0, Math.PI * 2);
+      sk2Ctx.fill();
+      sk2Ctx.restore();
+    }
+    sk2Ctx.fillStyle = centerCol;
+    sk2Ctx.beginPath();
+    sk2Ctx.arc(px, py, petalLen * 0.22, 0, Math.PI * 2);
+    sk2Ctx.fill();
+  };
+  const sakClusters = [
+    [128, 74, 46], [56, 106, 36], [200, 90, 38], [84, 56, 32],
+    [176, 54, 32], [108, 134, 36], [156, 128, 34], [46, 128, 24], [212, 114, 24],
+  ];
+  const innerPal = ['#c98fa0', '#d49fae', '#bf8596'];
+  const outerPal = ['#f5e4ea', '#efd3dc', '#e9c3cf', '#f7edf1'];
+  // Pass 1: softly shaded dusty-rose inner blossoms for volumetric depth
+  for (let c = 0; c < sakClusters.length; c++) {
+    const [scx, scy, rad] = sakClusters[c];
+    for (let i = 0; i < 12; i++) {
+      const a = hash2D(c * 29 + i, 1.1) * Math.PI * 2;
+      const r = Math.pow(hash2D(c * 17 + i, 2.2), 0.72) * rad * 0.86;
+      const px = scx + Math.cos(a) * r;
+      const py = scy + Math.sin(a) * r * 0.78 + 3;
+      drawSakuraFlower(px, py, 5.2 + hash2D(i, c + 3.3) * 4.8, innerPal[(i + c) % innerPal.length], '#7d394e', c * 31 + i);
+    }
+  }
+  // Pass 2: luminous sunlit outer white-pink petals + delicate yellow-green spring leaf buds
+  for (let c = 0; c < sakClusters.length; c++) {
+    const [scx, scy, rad] = sakClusters[c];
+    for (let i = 0; i < 14; i++) {
+      const a = hash2D(c * 43 + i, 4.7) * Math.PI * 2;
+      const r = Math.pow(hash2D(c * 37 + i, 5.9), 0.58) * rad;
+      const px = scx + Math.cos(a) * r;
+      const py = scy + Math.sin(a) * r * 0.78;
+      drawSakuraFlower(px, py, 4.6 + hash2D(i * 3, c + 7.1) * 5.0, outerPal[(i + c) % outerPal.length], '#a95871', c * 53 + i);
+    }
+    // Tiny fresh pale-green Yamazakura spring leaf accent
+    for (let l = 0; l < 2; l++) {
+      const a = hash2D(c * 13 + l, 9.2) * Math.PI * 2;
+      drawLeafShape(sk2Ctx, scx + Math.cos(a) * rad * 0.5, scy + Math.sin(a) * rad * 0.45, a, 12, 4.6, 126, 146, 86);
+    }
+  }
+  sk2Ctx.restore();
   const sakuraBlossomMap = reg(
     configureTexture(new THREE.CanvasTexture(sk2C), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 13e. Roadside Japanese Wild Grass / Susuki Plumes Card (crisp 256px alpha-cutout)
+  // 13e. Roadside Japanese Wild Grass / Susuki Plumes Card (fine layered blades + dry golden thatch)
   const [grC, grCtx] = makeCanvas(256, 256);
   grCtx.clearRect(0, 0, 256, 256);
-  for (let i = 0; i < 42; i++) {
-    const bx = 36 + hash2D(i, 1.4) * 184;
-    const lean = (bx - 128) * 0.74 + (hash2D(i, 2.8) - 0.5) * 56;
-    const h = 88 + hash2D(i, 3.9) * 144;
+  grCtx.lineCap = 'round';
+  for (let i = 0; i < 58; i++) {
+    const bx = 28 + hash2D(i, 1.4) * 200;
+    const lean = (bx - 128) * 0.78 + (hash2D(i, 2.8) - 0.5) * 62;
+    const h = 76 + hash2D(i, 3.9) * 158;
     const g = grCtx.createLinearGradient(bx, 256, bx + lean, 256 - h);
-    const isDry = i % 4 === 0;
-    g.addColorStop(0, '#242c17');
-    g.addColorStop(0.55, isDry ? '#756e4b' : '#405626');
-    g.addColorStop(1, isDry ? '#ada27a' : '#647b3a');
-    grCtx.strokeStyle = g;
-    grCtx.lineWidth = 4.5 + hash2D(i, 4.1) * 3.0;
-    grCtx.lineCap = 'round';
+    const isDry = i % 5 === 0;
+    const shade = 0.78 + hash2D(i, 6.6) * 0.36;
+    g.addColorStop(0, '#222816');
+    g.addColorStop(0.45, isDry ? `rgb(${Math.round(118 * shade)},${Math.round(106 * shade)},${Math.round(68 * shade)})` : `rgb(${Math.round(58 * shade)},${Math.round(84 * shade)},${Math.round(38 * shade)})`);
+    g.addColorStop(1, isDry ? `rgb(${Math.round(168 * shade)},${Math.round(154 * shade)},${Math.round(114 * shade)})` : `rgb(${Math.round(98 * shade)},${Math.round(124 * shade)},${Math.round(60 * shade)})`);
+    grCtx.fillStyle = g;
+    // Tapered sharp grass blade silhouette
+    const wBase = 2.6 + hash2D(i, 4.1) * 2.2;
+    const cx = bx + lean * 0.35;
+    const cy = 256 - h * 0.58;
+    const tx = bx + lean;
+    const ty = 256 - h;
     grCtx.beginPath();
-    grCtx.moveTo(bx, 256);
-    grCtx.quadraticCurveTo(bx + lean * 0.35, 256 - h * 0.55, bx + lean, 256 - h);
-    grCtx.stroke();
+    grCtx.moveTo(bx - wBase, 256);
+    grCtx.quadraticCurveTo(cx - wBase * 0.45, cy, tx, ty);
+    grCtx.quadraticCurveTo(cx + wBase * 0.45, cy, bx + wBase, 256);
+    grCtx.closePath();
+    grCtx.fill();
   }
   const grassTuftMap = reg(
     configureTexture(new THREE.CanvasTexture(grC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
@@ -1702,53 +2121,91 @@ export function createProceduralTextures(
   }
   const waterRippleMap = reg(configureTexture(new THREE.CanvasTexture(wrC), aniso, true, 6, 10));
 
-  // 13g. Detailed Radiating Pine Needle Fan Tuft
-  const [pnfC, pnfCtx] = makeCanvas(256, 256);
-  pnfCtx.clearRect(0, 0, 256, 256);
-  for (let cluster = 0; cluster < 5; cluster++) {
-    const cx = cluster === 0 ? 128 : 64 + cluster * 32;
-    const cy = cluster === 0 ? 116 : 132 + (cluster % 2) * 22;
-    pnfCtx.fillStyle = '#3f2a1c';
+  // 13g. Detailed Japanese Black/Red Pine Bough Needle Pad (branching twigs + dense layered pine needle tufts)
+  const [pnfC, pnfCtx] = makeCanvas(FOL_SZ, FOL_SZ);
+  pnfCtx.clearRect(0, 0, FOL_SZ, FOL_SZ);
+  pnfCtx.save();
+  pnfCtx.scale(fScale, fScale);
+  pnfCtx.lineCap = 'round';
+  // Woody gnarled pine twig skeleton fanning out across the cloud pad
+  const pineTwigs = [
+    [128, 224, 128, 160, 126, 74, 4.0],
+    [128, 178, 84, 152, 48, 114, 2.8],
+    [128, 172, 172, 146, 208, 108, 2.8],
+    [126, 134, 88, 96, 62, 62, 2.2],
+    [127, 130, 168, 92, 194, 58, 2.2],
+    [82, 146, 66, 122, 42, 92, 1.8],
+    [174, 142, 194, 116, 218, 86, 1.8],
+  ];
+  for (const [x0, y0, cx, cy, x1, y1, lw] of pineTwigs) {
+    pnfCtx.strokeStyle = '#3b281c';
+    pnfCtx.lineWidth = lw;
     pnfCtx.beginPath();
-    pnfCtx.arc(cx, cy, 7.5, 0, Math.PI * 2);
-    pnfCtx.fill();
-    for (let i = 0; i < 72; i++) {
-      const a = (i / 72) * Math.PI * 2 + (hash2D(i, cluster + 2) - 0.5) * 0.16;
-      const len = 42 + hash2D(i * 3 + cluster, 4.1) * 44;
-      const sun = 0.55 + (i % 8) * 0.08;
-      pnfCtx.strokeStyle = `rgb(${Math.round(52 * sun)},${Math.round(86 * sun)},${Math.round(35 * sun)})`;
-      pnfCtx.lineWidth = 1.9;
-      pnfCtx.beginPath();
-      pnfCtx.moveTo(cx, cy);
-      pnfCtx.lineTo(cx + Math.cos(a) * len, cy + Math.sin(a) * len);
-      pnfCtx.stroke();
-    }
+    pnfCtx.moveTo(x0, y0);
+    pnfCtx.quadraticCurveTo(cx, cy, x1, y1);
+    pnfCtx.stroke();
   }
+  // Clustered radiating Japanese pine needle rosettes along every twig tip
+  const pineRosettes = [
+    [126, 62, 0.92, -Math.PI * 0.5],
+    [68, 70, 0.84, -Math.PI * 0.68],
+    [186, 68, 0.84, -Math.PI * 0.32],
+    [48, 110, 0.80, -Math.PI * 0.85],
+    [208, 106, 0.80, -Math.PI * 0.15],
+    [94, 112, 0.72, -Math.PI * 0.62],
+    [160, 108, 0.72, -Math.PI * 0.38],
+    [128, 114, 0.78, -Math.PI * 0.5],
+    [88, 152, 0.64, -Math.PI * 0.72],
+    [166, 150, 0.64, -Math.PI * 0.28],
+    [128, 162, 0.66, -Math.PI * 0.5],
+  ];
+  // Pass 1: shaded deep underside pine needles
+  for (let c = 0; c < pineRosettes.length; c++) {
+    const [cx, cy, sc, baseAng] = pineRosettes[c];
+    drawNeedleTuft(pnfCtx, cx, cy + 4, baseAng, Math.PI * 1.45, 22, 18 * sc, 38 * sc, 2.3, c * 43, 28, 54, 28, 0.72);
+  }
+  // Pass 2: crisp sunlit upper pine needle bundles
+  for (let c = 0; c < pineRosettes.length; c++) {
+    const [cx, cy, sc, baseAng] = pineRosettes[c];
+    drawNeedleTuft(pnfCtx, cx, cy, baseAng, Math.PI * 1.38, 28, 18 * sc, 40 * sc, 1.7, c * 61 + 7, 46, 84, 38, 0.96);
+    // Fresh sunlit outer pine tip highlights
+    drawNeedleTuft(pnfCtx, cx, cy - 2, baseAng, Math.PI * 0.95, 10, 16 * sc, 34 * sc, 1.25, c * 89 + 19, 68, 112, 48, 1.04);
+    // Warm pine candle shoot bud at rosette hub
+    pnfCtx.fillStyle = '#523926';
+    pnfCtx.beginPath();
+    pnfCtx.arc(cx, cy, 3.2 * sc, 0, Math.PI * 2);
+    pnfCtx.fill();
+  }
+  pnfCtx.restore();
   const pineNeedleFanMap = reg(
     configureTexture(new THREE.CanvasTexture(pnfC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping),
   );
 
-  // 13h. Lush Pinnate Forest Fern Frond
+  // 13h. Lush Serrated Pinnate Forest Fern Frond
   const [fnC, fnCtx] = makeCanvas(256, 256);
   fnCtx.clearRect(0, 0, 256, 256);
+  fnCtx.lineCap = 'round';
   fnCtx.strokeStyle = '#2d4418';
-  fnCtx.lineWidth = 5;
+  fnCtx.lineWidth = 4.6;
   fnCtx.beginPath();
   fnCtx.moveTo(128, 252);
-  fnCtx.quadraticCurveTo(124, 130, 128, 12);
+  fnCtx.quadraticCurveTo(123, 132, 128, 10);
   fnCtx.stroke();
-  for (let i = 0; i < 20; i++) {
-    const t = i / 19;
-    const py = 236 - t * 214;
-    const reach = Math.sin(Math.pow(t, 0.72) * Math.PI) * 96 + 10;
+  for (let i = 0; i < 22; i++) {
+    const t = i / 21;
+    const py = 238 - t * 218;
+    const reach = Math.sin(Math.pow(t, 0.68) * Math.PI) * 98 + 8;
     for (const side of [-1, 1]) {
-      const shade = 0.54 + t * 0.44;
-      fnCtx.fillStyle = `rgb(${Math.round(58 * shade)},${Math.round(104 * shade)},${Math.round(32 * shade)})`;
+      const shade = 0.56 + t * 0.44 + (hash2D(i, side + 3) - 0.5) * 0.14;
+      const wid = 5.4 * (1 - t * 0.42);
       fnCtx.save();
       fnCtx.translate(128, py);
       fnCtx.rotate(side * (-0.28 + t * 0.14));
+      fnCtx.fillStyle = `rgb(${Math.round(54 * shade)},${Math.round(102 * shade)},${Math.round(32 * shade)})`;
       fnCtx.beginPath();
-      fnCtx.ellipse(side * reach * 0.5, 0, reach * 0.54, 5.8 * (1 - t * 0.45), 0, 0, Math.PI * 2);
+      fnCtx.moveTo(0, 0);
+      fnCtx.quadraticCurveTo(side * reach * 0.35, -wid * 1.15, side * reach, 0);
+      fnCtx.quadraticCurveTo(side * reach * 0.35, wid * 1.15, 0, 0);
       fnCtx.fill();
       fnCtx.restore();
     }
@@ -1868,6 +2325,19 @@ export function createProceduralTextures(
     soilNormal,
     barkMap,
     barkNormal,
+    barkRoughness,
+    pineBarkMap,
+    pineBarkNormal,
+    pineBarkRoughness,
+    broadleafBarkMap,
+    broadleafBarkNormal,
+    broadleafBarkRoughness,
+    oakBarkMap,
+    oakBarkNormal,
+    oakBarkRoughness,
+    cherryBarkMap,
+    cherryBarkNormal,
+    cherryBarkRoughness,
     cedarBoughMap,
     pineNeedleFanMap,
     deciduousLeafMap,
