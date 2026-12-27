@@ -18,8 +18,9 @@ export interface WorldHandle {
   lanternGlowMat: THREE.MeshStandardMaterial;
   lampLights: THREE.PointLight[];
   reflectorObject: THREE.Object3D | null;
+  smallDetailObjects: THREE.Object3D[];
   lakeCenter: THREE.Vector3;
-  sampleTrackAtDistance: (s: number) => TrackSample;
+  sampleTrackAtDistance: (s: number, out?: TrackSample) => TrackSample;
   findClosestTrackPoint: (x: number, z: number, hintS?: number) => {
     sample: TrackSample;
     lateralOffset: number;
@@ -33,6 +34,7 @@ export interface WorldHandle {
     onCurb: boolean;
     onShoulder: boolean;
   };
+  updateShadowChunks: (carPos: THREE.Vector3, force?: boolean) => void;
   setRoadWetness: (wet: number) => void;
   setNightFactor: (night: number) => void;
   updateAtmosphere: (elapsed: number, fogColor: THREE.Color, nightFactor: number) => void;
@@ -110,9 +112,17 @@ function smoothstep(e0: number, e1: number, x: number): number {
 export function buildFujiWorld(
   textures: ProceduralTextureSet,
   isSoftwareGl: boolean,
+  maxAnisotropy = 8,
+  isMobile = false,
 ): WorldHandle {
   const group = new THREE.Group();
+  const worldAniso = Math.min(Math.max(maxAnisotropy, 1), isMobile ? 8 : 16);
   const disposables: { dispose: () => void }[] = [];
+  const smallDetailObjects: THREE.Object3D[] = [];
+  const shadowChunks: { mesh: THREE.InstancedMesh; cx: number; cz: number; r: number }[] = [];
+  let lastShadowCheckX = Infinity;
+  let lastShadowCheckZ = Infinity;
+
   const regGeo = <T extends THREE.BufferGeometry>(g: T): T => {
     disposables.push(g);
     return g;
@@ -120,6 +130,86 @@ export function buildFujiWorld(
   const regMat = <T extends THREE.Material>(m: T): T => {
     disposables.push(m);
     return m;
+  };
+
+  // Spatial chunker for InstancedMesh: enables real frustum culling + tight shadow-frustum gating
+  // without removing a single tree, shrub, rock, blade of grass, or visual detail!
+  const addChunkedInstanced = (
+    srcInst: THREE.InstancedMesh,
+    cellSize: number,
+    allowShadow: boolean,
+    isSmallDetail = false,
+  ) => {
+    const count = srcInst.count;
+    if (count <= 0) return;
+    const matArr = srcInst.instanceMatrix.array as Float32Array;
+    const colArr = srcInst.instanceColor ? (srcInst.instanceColor.array as Float32Array) : null;
+    const buckets = new Map<string, number[]>();
+
+    for (let i = 0; i < count; i++) {
+      const mOff = i * 16;
+      const x = matArr[mOff + 12];
+      const z = matArr[mOff + 14];
+      const key = `${Math.floor(x / cellSize)},${Math.floor(z / cellSize)}`;
+      let list = buckets.get(key);
+      if (!list) {
+        list = [];
+        buckets.set(key, list);
+      }
+      list.push(i);
+    }
+
+    const tmpMat = new THREE.Matrix4();
+    const tmpCol = new THREE.Color();
+    for (const indices of buckets.values()) {
+      const n = indices.length;
+      const chunk = new THREE.InstancedMesh(srcInst.geometry, srcInst.material, n);
+      chunk.receiveShadow = srcInst.receiveShadow;
+      chunk.castShadow = false; // Enabled dynamically only when overlapping sun shadow frustum
+      if (allowShadow && srcInst.customDepthMaterial) {
+        chunk.customDepthMaterial = srcInst.customDepthMaterial;
+      }
+      for (let j = 0; j < n; j++) {
+        const srcIdx = indices[j];
+        tmpMat.fromArray(matArr, srcIdx * 16);
+        chunk.setMatrixAt(j, tmpMat);
+        if (colArr) {
+          tmpCol.setRGB(colArr[srcIdx * 3], colArr[srcIdx * 3 + 1], colArr[srcIdx * 3 + 2]);
+          chunk.setColorAt(j, tmpCol);
+        }
+      }
+      chunk.instanceMatrix.needsUpdate = true;
+      if (chunk.instanceColor) chunk.instanceColor.needsUpdate = true;
+      chunk.computeBoundingSphere();
+      group.add(chunk);
+      if (isSmallDetail) smallDetailObjects.push(chunk);
+      if (allowShadow && chunk.boundingSphere) {
+        shadowChunks.push({
+          mesh: chunk,
+          cx: chunk.boundingSphere.center.x,
+          cz: chunk.boundingSphere.center.z,
+          r: chunk.boundingSphere.radius,
+        });
+      }
+    }
+    lastShadowCheckX = Infinity;
+  };
+
+  const updateShadowChunks = (carPos: THREE.Vector3, force = false) => {
+    if (isSoftwareGl || shadowChunks.length === 0) return;
+    const mdx = carPos.x - lastShadowCheckX;
+    const mdz = carPos.z - lastShadowCheckZ;
+    if (!force && mdx * mdx + mdz * mdz < 25) return; // Only re-evaluate every ~5m moved
+    lastShadowCheckX = carPos.x;
+    lastShadowCheckZ = carPos.z;
+    const shadowPad = isMobile ? 64 : 60;
+    for (let i = 0; i < shadowChunks.length; i++) {
+      const c = shadowChunks[i];
+      const dx = c.cx - carPos.x;
+      const dz = c.cz - carPos.z;
+      const maxD = c.r + shadowPad;
+      c.mesh.castShadow = dx * dx + dz * dz <= maxD * maxD;
+    }
   };
 
   // === 1. Exact 2.0 km Closed Touge Circuit Spline (unchanged layout & physics) ===
@@ -227,7 +317,13 @@ export function buildFujiWorld(
     });
   }
 
-  const sampleTrackAtDistance = (dist: number): TrackSample => {
+  const _scratchSample: TrackSample = {
+    x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1, rx: 1, ry: 0, rz: 0, nx: 0, ny: 1, nz: 0, s: 0, curvature: 0, bank: 0,
+  };
+  const _closestResult = { sample: _scratchSample, lateralOffset: 0, distanceSq: 0 };
+  const _roadSurfaceResult = { y: 0, sample: _scratchSample, lateralOffset: 0, onCurb: false, onShoulder: false };
+
+  const sampleTrackAtDistance = (dist: number, out?: TrackSample): TrackSample => {
     let wrapped = dist % trackLength;
     if (wrapped < 0) wrapped += trackLength;
     const f = (wrapped / trackLength) * SAMPLE_COUNT;
@@ -236,23 +332,25 @@ export function buildFujiWorld(
     const a = f - Math.floor(f);
     const s0 = trackSamples[i0];
     const s1 = trackSamples[i1];
-    return {
-      x: s0.x + (s1.x - s0.x) * a,
-      y: s0.y + (s1.y - s0.y) * a,
-      z: s0.z + (s1.z - s0.z) * a,
-      tx: s0.tx + (s1.tx - s0.tx) * a,
-      ty: s0.ty + (s1.ty - s0.ty) * a,
-      tz: s0.tz + (s1.tz - s0.tz) * a,
-      rx: s0.rx + (s1.rx - s0.rx) * a,
-      ry: s0.ry + (s1.ry - s0.ry) * a,
-      rz: s0.rz + (s1.rz - s0.rz) * a,
-      nx: s0.nx + (s1.nx - s0.nx) * a,
-      ny: s0.ny + (s1.ny - s0.ny) * a,
-      nz: s0.nz + (s1.nz - s0.nz) * a,
-      s: wrapped,
-      curvature: s0.curvature + (s1.curvature - s0.curvature) * a,
-      bank: s0.bank + (s1.bank - s0.bank) * a,
+    const dst: TrackSample = out ?? {
+      x: 0, y: 0, z: 0, tx: 0, ty: 0, tz: 1, rx: 1, ry: 0, rz: 0, nx: 0, ny: 1, nz: 0, s: 0, curvature: 0, bank: 0,
     };
+    dst.x = s0.x + (s1.x - s0.x) * a;
+    dst.y = s0.y + (s1.y - s0.y) * a;
+    dst.z = s0.z + (s1.z - s0.z) * a;
+    dst.tx = s0.tx + (s1.tx - s0.tx) * a;
+    dst.ty = s0.ty + (s1.ty - s0.ty) * a;
+    dst.tz = s0.tz + (s1.tz - s0.tz) * a;
+    dst.rx = s0.rx + (s1.rx - s0.rx) * a;
+    dst.ry = s0.ry + (s1.ry - s0.ry) * a;
+    dst.rz = s0.rz + (s1.rz - s0.rz) * a;
+    dst.nx = s0.nx + (s1.nx - s0.nx) * a;
+    dst.ny = s0.ny + (s1.ny - s0.ny) * a;
+    dst.nz = s0.nz + (s1.nz - s0.nz) * a;
+    dst.s = wrapped;
+    dst.curvature = s0.curvature + (s1.curvature - s0.curvature) * a;
+    dst.bank = s0.bank + (s1.bank - s0.bank) * a;
+    return dst;
   };
 
   const findClosestTrackPoint = (x: number, z: number, hintS?: number) => {
@@ -302,15 +400,14 @@ export function buildFujiWorld(
     const dx = x - s.x;
     const dz = z - s.z;
     const along = dx * s.tx + dz * s.tz;
-    const refined = sampleTrackAtDistance(s.s + along);
+    const refined = sampleTrackAtDistance(s.s + along, _scratchSample);
     const rdx = x - refined.x;
     const rdz = z - refined.z;
     const lateralOffset = rdx * refined.rx + rdz * refined.rz;
-    return {
-      sample: refined,
-      lateralOffset,
-      distanceSq: rdx * rdx + rdz * rdz,
-    };
+    _closestResult.sample = refined;
+    _closestResult.lateralOffset = lateralOffset;
+    _closestResult.distanceSq = rdx * rdx + rdz * rdz;
+    return _closestResult;
   };
 
   // === 2. Road Ribbon Geometry (12.4m wide touge asphalt + shoulders + curbs + guardrails) ===
@@ -351,7 +448,12 @@ export function buildFujiWorld(
       onShoulder = true;
     }
 
-    return { y, sample: s, lateralOffset: lat, onCurb, onShoulder };
+    _roadSurfaceResult.y = y;
+    _roadSurfaceResult.sample = s;
+    _roadSurfaceResult.lateralOffset = lat;
+    _roadSurfaceResult.onCurb = onCurb;
+    _roadSurfaceResult.onShoulder = onShoulder;
+    return _roadSurfaceResult;
   };
 
   const roadPositions: number[] = [];
@@ -630,7 +732,8 @@ export function buildFujiWorld(
           '#include <normal_fragment_maps>',
           /* glsl */ `
           #include <normal_fragment_maps>
-          {
+          float wbDistFade = smoothstep(520.0, 120.0, length(vViewPosition));
+          if (wbDistFade > 0.004) {
             vec3 wbPosDx = dFdx(-vViewPosition);
             vec3 wbPosDy = dFdy(-vViewPosition);
             vec3 wbR1 = cross(wbPosDy, normal);
@@ -640,7 +743,7 @@ export function buildFujiWorld(
               float wbDhx = dFdx(wbSplatBump);
               float wbDhy = dFdy(wbSplatBump);
               vec3 wbSurfGrad = sign(wbDet) * (wbDhx * wbR1 + wbDhy * wbR2);
-              normal = normalize(abs(wbDet) * normal - (0.32 + 0.90 * wbSplatRock) * wbSurfGrad);
+              normal = normalize(abs(wbDet) * normal - (0.32 + 0.90 * wbSplatRock) * wbDistFade * wbSurfGrad);
             }
           }
           `,
@@ -1355,17 +1458,17 @@ export function buildFujiWorld(
     colTex.colorSpace = THREE.SRGBColorSpace;
     colTex.wrapS = THREE.RepeatWrapping;
     colTex.wrapT = THREE.ClampToEdgeWrapping;
-    colTex.anisotropy = 8;
+    colTex.anisotropy = worldAniso;
 
     const normTex = new THREE.CanvasTexture(cNorm);
     normTex.wrapS = THREE.RepeatWrapping;
     normTex.wrapT = THREE.ClampToEdgeWrapping;
-    normTex.anisotropy = 8;
+    normTex.anisotropy = worldAniso;
 
     const roughTex = new THREE.CanvasTexture(cRough);
     roughTex.wrapS = THREE.RepeatWrapping;
     roughTex.wrapT = THREE.ClampToEdgeWrapping;
-    roughTex.anisotropy = 8;
+    roughTex.anisotropy = worldAniso;
 
     disposables.push(colTex, normTex, roughTex);
     return { colTex, normTex, roughTex };
@@ -1592,12 +1695,24 @@ export function buildFujiWorld(
   if (!isSoftwareGl) {
     const reflector = new Reflector(lakeGeo, {
       clipBias: 0.004,
-      textureWidth: 512,
-      textureHeight: 512,
+      textureWidth: isMobile ? 384 : 512,
+      textureHeight: isMobile ? 384 : 512,
       color: 0x7a96bc,
     });
     reflector.rotation.x = -Math.PI / 2;
     reflector.position.copy(lakeCenter);
+    const origReflectorRender = reflector.onBeforeRender;
+    reflector.onBeforeRender = function (renderer, scene, camera, geometry, material, groupArg) {
+      const len = smallDetailObjects.length;
+      for (let i = 0; i < len; i++) smallDetailObjects[i].visible = false;
+      origReflectorRender.call(this, renderer, scene, camera, geometry, material, groupArg);
+      for (let i = 0; i < len; i++) smallDetailObjects[i].visible = true;
+    };
+    disposables.push({
+      dispose: () => {
+        reflector.dispose?.();
+      },
+    });
     group.add(reflector);
     reflectorObject = reflector;
   } else {
@@ -1996,31 +2111,80 @@ export function buildFujiWorld(
   // === 8. AAA Realistic Japanese Mountain Forest & Vegetation System ===
   const windTimeUniforms: { value: number }[] = [];
 
-  // Shared vertex-color-preserving geometry merger (supports baked AO & bark tints!)
+  // Shared indexed vertex-color-preserving geometry merger (keeps GPU vertex sharing & cuts VRAM ~2.5x!)
   const mergeGeosColor = (geos: THREE.BufferGeometry[]): THREE.BufferGeometry => {
-    const posArr: number[] = [];
-    const normArr: number[] = [];
-    const uvArr: number[] = [];
-    const colArr: number[] = [];
-    for (const raw of geos) {
-      const g = raw.index ? raw.toNonIndexed() : raw;
+    let totalVerts = 0;
+    let totalIndices = 0;
+    for (const g of geos) {
       const p = g.getAttribute('position');
+      if (!p) continue;
+      totalVerts += p.count;
+      totalIndices += g.index ? g.index.count : p.count;
+    }
+
+    const posArr = new Float32Array(totalVerts * 3);
+    const normArr = new Float32Array(totalVerts * 3);
+    const uvArr = new Float32Array(totalVerts * 2);
+    const colArr = new Float32Array(totalVerts * 3);
+    const idxArr = totalVerts > 65535 ? new Uint32Array(totalIndices) : new Uint16Array(totalIndices);
+
+    let vOff = 0;
+    let iOff = 0;
+    for (const g of geos) {
+      const p = g.getAttribute('position');
+      if (!p) continue;
       const n = g.getAttribute('normal');
       const uv = g.getAttribute('uv');
       const c = g.getAttribute('color');
-      for (let i = 0; i < p.count; i++) {
-        posArr.push(p.getX(i), p.getY(i), p.getZ(i));
-        normArr.push(n ? n.getX(i) : 0, n ? n.getY(i) : 1, n ? n.getZ(i) : 0);
-        uvArr.push(uv ? uv.getX(i) : 0, uv ? uv.getY(i) : 0);
-        colArr.push(c ? c.getX(i) : 1, c ? c.getY(i) : 1, c ? c.getZ(i) : 1);
+      const vCount = p.count;
+
+      for (let i = 0; i < vCount; i++) {
+        const dst3 = (vOff + i) * 3;
+        const dst2 = (vOff + i) * 2;
+        posArr[dst3] = p.getX(i);
+        posArr[dst3 + 1] = p.getY(i);
+        posArr[dst3 + 2] = p.getZ(i);
+        if (n) {
+          normArr[dst3] = n.getX(i);
+          normArr[dst3 + 1] = n.getY(i);
+          normArr[dst3 + 2] = n.getZ(i);
+        } else {
+          normArr[dst3 + 1] = 1;
+        }
+        if (uv) {
+          uvArr[dst2] = uv.getX(i);
+          uvArr[dst2 + 1] = uv.getY(i);
+        }
+        if (c) {
+          colArr[dst3] = c.getX(i);
+          colArr[dst3 + 1] = c.getY(i);
+          colArr[dst3 + 2] = c.getZ(i);
+        } else {
+          colArr[dst3] = 1;
+          colArr[dst3 + 1] = 1;
+          colArr[dst3 + 2] = 1;
+        }
       }
-      if (g !== raw) g.dispose();
+
+      if (g.index) {
+        const srcIdx = g.index;
+        for (let k = 0; k < srcIdx.count; k++) {
+          idxArr[iOff++] = srcIdx.getX(k) + vOff;
+        }
+      } else {
+        for (let k = 0; k < vCount; k++) {
+          idxArr[iOff++] = vOff + k;
+        }
+      }
+      vOff += vCount;
     }
+
     const merged = new THREE.BufferGeometry();
-    merged.setAttribute('position', new THREE.Float32BufferAttribute(posArr, 3));
-    merged.setAttribute('normal', new THREE.Float32BufferAttribute(normArr, 3));
-    merged.setAttribute('uv', new THREE.Float32BufferAttribute(uvArr, 2));
-    merged.setAttribute('color', new THREE.Float32BufferAttribute(colArr, 3));
+    merged.setAttribute('position', new THREE.BufferAttribute(posArr, 3));
+    merged.setAttribute('normal', new THREE.BufferAttribute(normArr, 3));
+    merged.setAttribute('uv', new THREE.BufferAttribute(uvArr, 2));
+    merged.setAttribute('color', new THREE.BufferAttribute(colArr, 3));
+    merged.setIndex(new THREE.BufferAttribute(idxArr, 1));
     return regGeo(merged);
   };
 
@@ -2727,8 +2891,7 @@ export function buildFujiWorld(
         im.count = heroCounts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 180, !isSoftwareGl);
       }
     }
     for (let v = 0; v < farCedarVars.length; v++) {
@@ -2736,8 +2899,7 @@ export function buildFujiWorld(
         im.count = farCounts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 260, false);
       }
     }
   }; // end buildCedarForest
@@ -2998,8 +3160,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 180, !isSoftwareGl);
       }
     }
   }; // end buildPineAndSakura
@@ -3274,8 +3435,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 180, !isSoftwareGl);
       }
     }
 
@@ -3468,8 +3628,7 @@ export function buildFujiWorld(
         im.count = oakCounts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 180, !isSoftwareGl);
       }
     }
 
@@ -3521,8 +3680,7 @@ export function buildFujiWorld(
       im.count = shCounts[v];
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      im.computeBoundingSphere();
-      group.add(im);
+      addChunkedInstanced(im, 200, false, true);
     }
   }; // end buildBroadleafAndShrubs
 
@@ -3558,8 +3716,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 260, false);
       }
     }
   }; // end buildShorelineTrees
@@ -3766,8 +3923,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        im.computeBoundingSphere();
-        group.add(im);
+        addChunkedInstanced(im, 180, !isSoftwareGl);
       }
     }
   }; // end buildSakuraAndUnderbrush
@@ -3838,8 +3994,7 @@ export function buildFujiWorld(
   grassInst.count = gPlaced;
   grassInst.instanceMatrix.needsUpdate = true;
   if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
-  grassInst.computeBoundingSphere();
-  group.add(grassInst);
+  addChunkedInstanced(grassInst, 180, false, true);
 
   // 8f. Multi-Variant Weathered Basalt / Granite Rock Outcrops & Geological Talus Clusters
   const makeSculptedRockGeo = (seed: number, stretchY: number, flatLedge: number): THREE.BufferGeometry => {
@@ -3941,8 +4096,7 @@ export function buildFujiWorld(
     const im = rockInsts[v];
     im.count = rockVariantCounts[v];
     im.instanceMatrix.needsUpdate = true;
-    im.computeBoundingSphere();
-    group.add(im);
+    addChunkedInstanced(im, 200, false);
   }
 
   // 8g. Arching 3D Forest Fern Clumps nestled beside mossy roadside rocks & shady banks!
@@ -4002,8 +4156,7 @@ export function buildFujiWorld(
   fernInst.count = fernPlaced;
   fernInst.instanceMatrix.needsUpdate = true;
   if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
-  fernInst.computeBoundingSphere();
-  group.add(fernInst);
+  addChunkedInstanced(fernInst, 180, false, true);
 
   // 8h. Authentic Japanese Roadside Signage (Curve Chevrons, Speed 60 Discs & Route 139 Mt. Fuji Signs!)
   const signPoleMat = regMat(
@@ -4102,8 +4255,9 @@ export function buildFujiWorld(
   }; // end buildGrassRocksFernsSigns
 
   const buildFujiHighRes = () => {
-    const fullW = isSoftwareGl ? 512 : 1280;
-    const fullH = isSoftwareGl ? 256 : 640;
+    // Power-of-two crisp Mount Fuji maps for proper GPU mipmapping & sharp volcanic ridges/snow gullies
+    const fullW = isSoftwareGl ? 512 : isMobile ? 1024 : 2048;
+    const fullH = isSoftwareGl ? 256 : isMobile ? 512 : 1024;
     const { colTex: hiCol, normTex: hiNorm, roughTex: hiRough } = buildFujiTexturesAt(fullW, fullH);
     const oldCol = snowCapMat.map;
     const oldNorm = snowCapMat.normalMap;
@@ -4165,11 +4319,13 @@ export function buildFujiWorld(
     lanternGlowMat,
     lampLights,
     reflectorObject,
+    smallDetailObjects,
     lakeCenter,
     sampleTrackAtDistance,
     findClosestTrackPoint,
     terrainHeightAt,
     sampleRoadSurface,
+    updateShadowChunks,
     setRoadWetness: (wet: number) => {
       const w = Math.max(0, Math.min(1, wet));
       if (Math.abs(w - lastWet) < 0.005) return;

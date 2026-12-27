@@ -1,9 +1,5 @@
 import * as THREE from 'three';
 import { RoomEnvironment } from 'three/addons/environments/RoomEnvironment.js';
-import { EffectComposer } from 'three/addons/postprocessing/EffectComposer.js';
-import { RenderPass } from 'three/addons/postprocessing/RenderPass.js';
-import { UnrealBloomPass } from 'three/addons/postprocessing/UnrealBloomPass.js';
-import { OutputPass } from 'three/addons/postprocessing/OutputPass.js';
 
 import { createProceduralTextures, ProceduralTextureSet } from './textures';
 import { createBMWM4Model, CarModelHandle } from './carModel';
@@ -51,8 +47,6 @@ export class FujiGameEngine {
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
   private camera: THREE.PerspectiveCamera;
-  private composer: EffectComposer | null = null;
-  private bloomPass: UnrealBloomPass | null = null;
 
   private textures!: ProceduralTextureSet;
   private world!: WorldHandle;
@@ -70,8 +64,18 @@ export class FujiGameEngine {
   private lastProbeTimeOfDay = -1;
   private lastProbeWeather = '';
   private ready = false;
-  private _camDir = new THREE.Vector3();
-  private _toLake = new THREE.Vector3();
+  private _frustum = new THREE.Frustum();
+  private _projScreenMatrix = new THREE.Matrix4();
+  private _lakeSphere = new THREE.Sphere(new THREE.Vector3(), 760);
+  private _input: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, shiftUp: false, shiftDown: false };
+  private _sampleSkidY = (x: number, z: number) => this.world.sampleRoadSurface(x, z, this.physics.trackS).y;
+
+  // Silent internal adaptive resolution state (keeps frame pacing silky without sacrificing sharpness)
+  private currentDpr = 1;
+  private maxDpr = 1.5;
+  private minDpr = 1.0;
+  private avgFrameMs = 16.6;
+  private dprAdjustCooldown = 0;
 
   private phase: GamePhase = 'title';
   private config: GameConfig = {
@@ -128,7 +132,7 @@ export class FujiGameEngine {
       /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
       Math.min(window.innerWidth, window.innerHeight) < 640;
 
-    // 1. Lightweight WebGL2 Renderer created immediately (DPR capped for silky 60fps!)
+    // 1. Crisp Native WebGL2 Renderer (hardware MSAA + full HiDPI sharpness up to 2x desktop / 1.5x mobile!)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
@@ -136,8 +140,10 @@ export class FujiGameEngine {
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.13;
-    const maxDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 1.25 : 1.5;
-    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
+    this.maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobileEnv ? 1.5 : 2.0);
+    this.minDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 0.9 : 1.0;
+    this.currentDpr = this.maxDpr;
+    this.renderer.setPixelRatio(this.currentDpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -182,8 +188,10 @@ export class FujiGameEngine {
     if (this.disposed) return;
 
     // Step 3: Sky, Lighting & Mount Fuji Terrain + Road
+    const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.env = new DynamicEnvironment(this.scene, this.isSoftwareGl);
-    this.world = buildFujiWorld(this.textures, this.isSoftwareGl);
+    this.world = buildFujiWorld(this.textures, this.isSoftwareGl, maxAniso, this.isMobileEnv);
+    this._lakeSphere.center.copy(this.world.lakeCenter);
     this.scene.add(this.world.group);
     this.callbacks.onLoadProgress?.(50, 'Assembling BMW M4 Competition');
     await nextTick();
@@ -213,25 +221,6 @@ export class FujiGameEngine {
     if (this.disposed) return;
 
     if (!this.isSoftwareGl) {
-      const pr = this.renderer.getPixelRatio();
-      const maxSamples = this.renderer.capabilities.maxSamples || 0;
-      const msaaSamples = Math.min(this.isMobileEnv ? 2 : 4, maxSamples);
-      const msaaTarget = new THREE.WebGLRenderTarget(
-        Math.max(1, Math.floor(width * pr)),
-        Math.max(1, Math.floor(height * pr)),
-        {
-          type: THREE.HalfFloatType,
-          samples: msaaSamples,
-        },
-      );
-      this.composer = new EffectComposer(this.renderer, msaaTarget);
-      this.composer.setPixelRatio(pr);
-      this.composer.setSize(width, height);
-      this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.028, 0.22, 1.65);
-      this.composer.addPass(this.bloomPass);
-      this.composer.addPass(new OutputPass());
-
       const cubeRes = this.isMobileEnv ? 128 : 256;
       this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(cubeRes, {
         generateMipmaps: true,
@@ -244,6 +233,7 @@ export class FujiGameEngine {
 
     this.syncCarTransform();
     this.env.update(0.016, 0, this.config.timeMode, this.config.weatherMode, this.physics.position, () => {});
+    this.world.updateShadowChunks(this.physics.position, true);
     this.positionCameraInstant();
 
     if (!this.isSoftwareGl) {
@@ -255,12 +245,8 @@ export class FujiGameEngine {
     await nextTick();
     if (this.disposed) return;
 
-    // Render first complete frame behind splash so reveal is 100% instant & glitch-free!
-    if (this.composer) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    // Render first complete crisp frame directly behind splash so reveal is instant & glitch-free!
+    this.renderer.render(this.scene, this.camera);
 
     this.callbacks.onWorldReady(this.world.minimapPoints, Math.round(this.world.trackLength));
     this.emitHud();
@@ -276,12 +262,15 @@ export class FujiGameEngine {
     if (!this.cubeCamera || !this.cubeRenderTarget || !this.pmremGenerator || !this.carModel || !this.world) return;
     const reflector = this.world.reflectorObject;
     const prevReflVis = reflector ? reflector.visible : false;
+    const smallDetails = this.world.smallDetailObjects;
     this.carModel.root.visible = false;
     if (reflector) reflector.visible = false;
+    for (let i = 0; i < smallDetails.length; i++) smallDetails[i].visible = false;
     this.cubeCamera.position.set(this.physics.position.x, this.physics.position.y + 1.15, this.physics.position.z);
     this.cubeCamera.update(this.renderer, this.scene);
     this.carModel.root.visible = true;
     if (reflector) reflector.visible = prevReflVis;
+    for (let i = 0; i < smallDetails.length; i++) smallDetails[i].visible = true;
 
     const prevEnvRt = this.envRenderTarget;
     this.envRenderTarget = this.pmremGenerator.fromCubemap(this.cubeRenderTarget.texture);
@@ -319,15 +308,12 @@ export class FujiGameEngine {
     const width = this.container.clientWidth || window.innerWidth;
     const height = this.container.clientHeight || window.innerHeight;
     if (width <= 0 || height <= 0) return;
+    this.maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobileEnv ? 1.5 : 2.0);
+    this.currentDpr = Math.min(this.currentDpr, this.maxDpr);
+    this.renderer.setPixelRatio(this.currentDpr);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
-    if (this.composer) {
-      this.composer.setSize(width, height);
-    }
-    if (this.bloomPass) {
-      this.bloomPass.resolution.set(width, height);
-    }
   }
 
   private clearAllInputs() {
@@ -537,14 +523,14 @@ export class FujiGameEngine {
     this.shiftUpPending = false;
     this.shiftDownPending = false;
 
-    return {
-      throttle: Math.max(throttleKey, this.touchInput.throttle ?? 0),
-      brake: Math.max(brakeKey, this.touchInput.brake ?? 0),
-      steer: THREE.MathUtils.clamp((rightKey - leftKey) + (this.touchInput.steer ?? 0), -1, 1),
-      handbrake,
-      shiftUp,
-      shiftDown,
-    };
+    const inp = this._input;
+    inp.throttle = Math.max(throttleKey, this.touchInput.throttle ?? 0);
+    inp.brake = Math.max(brakeKey, this.touchInput.brake ?? 0);
+    inp.steer = THREE.MathUtils.clamp((rightKey - leftKey) + (this.touchInput.steer ?? 0), -1, 1);
+    inp.handbrake = handbrake;
+    inp.shiftUp = shiftUp;
+    inp.shiftDown = shiftDown;
+    return inp;
   }
 
   private syncCarTransform() {
@@ -839,10 +825,8 @@ export class FujiGameEngine {
         const perpX = Math.cos(this.physics.heading);
         const perpZ = -Math.sin(this.physics.heading);
         const isGravel = this.physics.surface === 'gravel';
-        const sampleY = (x: number, z: number) => this.world.sampleRoadSurface(x, z, this.physics.trackS).y;
-
-        this.particles.recordSkidSegment(0, this._vecA.x, this._vecA.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, sampleY);
-        this.particles.recordSkidSegment(1, this._vecB.x, this._vecB.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, sampleY);
+        this.particles.recordSkidSegment(0, this._vecA.x, this._vecA.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, this._sampleSkidY);
+        this.particles.recordSkidSegment(1, this._vecB.x, this._vecB.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, this._sampleSkidY);
 
         const wet = this.env.state.activeWeather === 'rain' || this.env.state.activeWeather === 'storm';
         if (this.physics.rearSlipIntensity > 0.20 || (wet && this.physics.absSpeed > 13)) {
@@ -877,10 +861,14 @@ export class FujiGameEngine {
 
       this.particles.update(dt, this.elapsed, this.physics.position, this.env.state.activeWeather, this.physics.surface);
 
-      // Re-bake reflection probe only when sky/weather changes significantly (zero periodic driving lag!)
+      // Update spatial tree shadow frustum gating (only re-evaluates every ~5m moved!)
+      this.world.updateShadowChunks(this.physics.position);
+
+      // Re-bake reflection probe only when weather genuinely changes or slow time-of-day shifts (zero driving stutter!)
       if (this.cubeCamera) {
+        const weatherChanged = this.lastProbeWeather !== this.env.state.activeWeather;
         const todDiff = Math.abs(this.env.state.timeOfDay - this.lastProbeTimeOfDay);
-        if (this.lastProbeWeather !== this.env.state.activeWeather || todDiff > 0.08) {
+        if (weatherChanged || (this.config.timeMode === 'cycle' && todDiff > 0.14 && this.physics.absSpeed < 22)) {
           this.updateDynamicReflectionProbe();
         }
       }
@@ -888,13 +876,39 @@ export class FujiGameEngine {
 
     this.updateCamera(dt);
 
-    // Frustum-cull Lake Kawaguchiko Reflector when camera faces away (doubles FPS on south section!)
+    // Exact frustum culling for Lake Kawaguchiko Reflector (zero wasted full-scene reflection pass off-screen!)
     if (this.world.reflectorObject) {
-      this.camera.getWorldDirection(this._camDir);
-      this._toLake.copy(this.world.lakeCenter).sub(this.camera.position);
-      const dist = this._toLake.length();
-      if (dist > 1e-3) this._toLake.divideScalar(dist);
-      this.world.reflectorObject.visible = this._camDir.dot(this._toLake) > -0.18 || dist < 420;
+      this.camera.updateMatrixWorld();
+      this._projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
+      this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
+      this.world.reflectorObject.visible = this._frustum.intersectsSphere(this._lakeSphere);
+    }
+
+    // Silent adaptive resolution controller (smoothly balances crispness & frame pacing with zero UI!)
+    if (!this.isSoftwareGl && this.phase === 'playing') {
+      const frameMs = rawDt * 1000;
+      this.avgFrameMs += (Math.min(frameMs, 80) - this.avgFrameMs) * 0.06;
+      this.dprAdjustCooldown -= dt;
+      if (this.dprAdjustCooldown <= 0) {
+        const highThresh = this.isMobileEnv ? 28 : 21;
+        const lowThresh = this.isMobileEnv ? 18 : 14.5;
+        let nextDpr = this.currentDpr;
+        if (this.avgFrameMs > highThresh && this.currentDpr > this.minDpr) {
+          nextDpr = Math.max(this.minDpr, +(this.currentDpr - 0.15).toFixed(2));
+        } else if (this.avgFrameMs < lowThresh && this.currentDpr < this.maxDpr) {
+          nextDpr = Math.min(this.maxDpr, +(this.currentDpr + 0.10).toFixed(2));
+        }
+        if (nextDpr !== this.currentDpr) {
+          this.currentDpr = nextDpr;
+          this.renderer.setPixelRatio(this.currentDpr);
+          const w = this.container.clientWidth || window.innerWidth;
+          const h = this.container.clientHeight || window.innerHeight;
+          this.renderer.setSize(w, h);
+          this.dprAdjustCooldown = 1.8;
+        } else {
+          this.dprAdjustCooldown = 0.6;
+        }
+      }
     }
 
     // Emit HUD snapshot ~20Hz to keep React crisp and overhead near zero
@@ -904,12 +918,8 @@ export class FujiGameEngine {
       this.emitHud();
     }
 
-    // Render frame
-    if (this.composer) {
-      this.composer.render();
-    } else {
-      this.renderer.render(this.scene, this.camera);
-    }
+    // Render crisp native frame directly (zero composer/bloom blur!)
+    this.renderer.render(this.scene, this.camera);
 
     if (this.isSoftwareGl) {
       this.afterDraw(this.tick);
@@ -936,13 +946,13 @@ export class FujiGameEngine {
 
     this.audio?.dispose();
     this.particles?.dispose();
+    this.carModel?.dispose();
     this.env?.dispose();
     this.world?.dispose();
     this.textures?.disposeAll();
     this.envRenderTarget?.dispose();
     this.pmremGenerator?.dispose();
     this.cubeRenderTarget?.dispose();
-    this.composer?.dispose();
     this.renderer.dispose();
     if (canvas.parentNode === this.container) {
       this.container.removeChild(canvas);

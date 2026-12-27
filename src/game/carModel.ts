@@ -39,6 +39,7 @@ export interface CarModelHandle {
   setBrakeHeat: (heat: number) => void;
   setExhaustFlame: (intensity: number) => void;
   setWetness: (wet: number) => void;
+  dispose: () => void;
 }
 
 const clamp = (v: number, lo: number, hi: number) => Math.max(lo, Math.min(hi, v));
@@ -3395,6 +3396,23 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
         m.envMapIntensity = 0.78 + w * 0.20;
       }
       carbonMaterial.clearcoatRoughness = 0.12 - w * 0.06;
+    },
+    dispose: () => {
+      const geos = new Set<THREE.BufferGeometry>();
+      const mats = new Set<THREE.Material>();
+      root.traverse((obj) => {
+        if ((obj as THREE.Mesh).isMesh) {
+          const m = obj as THREE.Mesh;
+          if (m.geometry) geos.add(m.geometry);
+          if (Array.isArray(m.material)) {
+            for (const mat of m.material) mats.add(mat);
+          } else if (m.material) {
+            mats.add(m.material);
+          }
+        }
+      });
+      for (const g of geos) g.dispose();
+      for (const mat of mats) mat.dispose();
     },
   };
 }

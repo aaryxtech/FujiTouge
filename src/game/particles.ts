@@ -49,6 +49,7 @@ export class ParticleSystem {
   // Rear Tyre Skid Marks (continuous curved ribbon quads with RGBA vertex alpha fade)
   private readonly SKID_MAX = 1200;
   private skidCursor = 0;
+  private activeSkidCount = 0;
   private skidPositions: Float32Array;
   private skidColors: Float32Array;
   private skidGeo: THREE.BufferGeometry;
@@ -63,6 +64,7 @@ export class ParticleSystem {
   private readonly SMOKE_MAX = 220;
   private smokePool: PooledParticle[] = [];
   private smokeCursor = 0;
+  private activeSmokeCount = 0;
   private smokePositions: Float32Array;
   private smokeGeo: THREE.BufferGeometry;
   private smokeMat: THREE.PointsMaterial;
@@ -71,6 +73,7 @@ export class ParticleSystem {
   private readonly SPARK_MAX = 110;
   private sparkPool: PooledParticle[] = [];
   private sparkCursor = 0;
+  private activeSparkCount = 0;
   private sparkPositions: Float32Array;
   private sparkGeo: THREE.BufferGeometry;
   private sparkMat: THREE.PointsMaterial;
@@ -318,6 +321,7 @@ export class ParticleSystem {
     const idx = this.skidCursor;
     this.skidCursor = (this.skidCursor + 1) % this.SKID_MAX;
     const meta = this.skidMeta[idx];
+    if (!meta.active) this.activeSkidCount++;
     meta.active = true;
     meta.age = 0;
     meta.maxAge = 14.0;
@@ -372,6 +376,7 @@ export class ParticleSystem {
   public spawnSmoke(x: number, y: number, z: number, vx: number, vy: number, vz: number, maxAge = 0.85) {
     const p = this.smokePool[this.smokeCursor];
     this.smokeCursor = (this.smokeCursor + 1) % this.SMOKE_MAX;
+    if (!p.alive) this.activeSmokeCount++;
     p.alive = true;
     p.x = x + (Math.random() - 0.5) * 0.24;
     p.y = y + 0.08;
@@ -387,6 +392,7 @@ export class ParticleSystem {
     for (let i = 0; i < count; i++) {
       const p = this.sparkPool[this.sparkCursor];
       this.sparkCursor = (this.sparkCursor + 1) % this.SPARK_MAX;
+      if (!p.alive) this.activeSparkCount++;
       p.alive = true;
       p.x = x;
       p.y = y;
@@ -400,94 +406,103 @@ export class ParticleSystem {
   }
 
   public update(dt: number, elapsed: number, focusPos: THREE.Vector3, weather: ActiveWeather, surface: 'asphalt' | 'curb' | 'gravel' = 'asphalt') {
-    // Update & fade Skid Marks
-    let skidColorDirty = false;
-    let skidPosDirty = false;
-    for (let i = 0; i < this.SKID_MAX; i++) {
-      const meta = this.skidMeta[i];
-      if (!meta.active) continue;
-      meta.age += dt;
-      const vBase = i * 4;
-      if (meta.age >= meta.maxAge) {
-        meta.active = false;
-        for (let v = 0; v < 4; v++) {
-          this.skidPositions[(vBase + v) * 3 + 1] = -999;
-          this.skidColors[(vBase + v) * 4 + 3] = 0;
+    // Update & fade Skid Marks (skip scan completely when none are active)
+    if (this.activeSkidCount > 0) {
+      let skidColorDirty = false;
+      let skidPosDirty = false;
+      for (let i = 0; i < this.SKID_MAX; i++) {
+        const meta = this.skidMeta[i];
+        if (!meta.active) continue;
+        meta.age += dt;
+        const vBase = i * 4;
+        if (meta.age >= meta.maxAge) {
+          meta.active = false;
+          this.activeSkidCount--;
+          for (let v = 0; v < 4; v++) {
+            this.skidPositions[(vBase + v) * 3 + 1] = -999;
+            this.skidColors[(vBase + v) * 4 + 3] = 0;
+          }
+          skidPosDirty = true;
+          skidColorDirty = true;
+        } else if (meta.age > meta.maxAge * 0.55) {
+          const t = (meta.age - meta.maxAge * 0.55) / (meta.maxAge * 0.45);
+          const fade = Math.max(0, 1 - t);
+          this.skidColors[vBase * 4 + 3] = meta.alphaPrev * fade;
+          this.skidColors[(vBase + 1) * 4 + 3] = meta.alphaPrev * fade;
+          this.skidColors[(vBase + 2) * 4 + 3] = meta.alphaCurr * fade;
+          this.skidColors[(vBase + 3) * 4 + 3] = meta.alphaCurr * fade;
+          skidColorDirty = true;
         }
-        skidPosDirty = true;
-        skidColorDirty = true;
-      } else if (meta.age > meta.maxAge * 0.55) {
-        const t = (meta.age - meta.maxAge * 0.55) / (meta.maxAge * 0.45);
-        const fade = Math.max(0, 1 - t);
-        this.skidColors[vBase * 4 + 3] = meta.alphaPrev * fade;
-        this.skidColors[(vBase + 1) * 4 + 3] = meta.alphaPrev * fade;
-        this.skidColors[(vBase + 2) * 4 + 3] = meta.alphaCurr * fade;
-        this.skidColors[(vBase + 3) * 4 + 3] = meta.alphaCurr * fade;
-        skidColorDirty = true;
       }
-    }
-    if (skidPosDirty) {
-      (this.skidGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    }
-    if (skidColorDirty) {
-      (this.skidGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      if (skidPosDirty) {
+        (this.skidGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      }
+      if (skidColorDirty) {
+        (this.skidGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+      }
     }
 
-    // Update Smoke & Dust
-    const isWet = weather === 'rain' || weather === 'storm';
-    if (surface === 'gravel' && !isWet) {
-      this.smokeMat.color.setHex(0xb8a890);
-      this.smokeMat.opacity = 0.28;
-    } else {
-      this.smokeMat.color.setHex(isWet ? 0xd2e4f5 : 0xeef1f6);
-      this.smokeMat.opacity = isWet ? 0.24 : 0.30;
-    }
-    let smokeDirty = false;
-    for (let i = 0; i < this.SMOKE_MAX; i++) {
-      const p = this.smokePool[i];
-      if (!p.alive) continue;
-      smokeDirty = true;
-      p.age += dt;
-      if (p.age >= p.maxAge) {
-        p.alive = false;
-        this.smokePositions[i * 3 + 1] = -999;
-        continue;
+    // Update Smoke & Dust (skip scan when pool is empty)
+    if (this.activeSmokeCount > 0) {
+      const isWet = weather === 'rain' || weather === 'storm';
+      if (surface === 'gravel' && !isWet) {
+        this.smokeMat.color.setHex(0xb8a890);
+        this.smokeMat.opacity = 0.28;
+      } else {
+        this.smokeMat.color.setHex(isWet ? 0xd2e4f5 : 0xeef1f6);
+        this.smokeMat.opacity = isWet ? 0.24 : 0.30;
       }
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      p.vx *= 1 - dt * 1.4;
-      p.vz *= 1 - dt * 1.4;
-      this.smokePositions[i * 3] = p.x;
-      this.smokePositions[i * 3 + 1] = p.y;
-      this.smokePositions[i * 3 + 2] = p.z;
-    }
-    if (smokeDirty) {
-      (this.smokeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      let smokeDirty = false;
+      for (let i = 0; i < this.SMOKE_MAX; i++) {
+        const p = this.smokePool[i];
+        if (!p.alive) continue;
+        smokeDirty = true;
+        p.age += dt;
+        if (p.age >= p.maxAge) {
+          p.alive = false;
+          this.activeSmokeCount--;
+          this.smokePositions[i * 3 + 1] = -999;
+          continue;
+        }
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        p.vx *= 1 - dt * 1.4;
+        p.vz *= 1 - dt * 1.4;
+        this.smokePositions[i * 3] = p.x;
+        this.smokePositions[i * 3 + 1] = p.y;
+        this.smokePositions[i * 3 + 2] = p.z;
+      }
+      if (smokeDirty) {
+        (this.smokeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      }
     }
 
-    // Update Sparks
-    let sparkDirty = false;
-    for (let i = 0; i < this.SPARK_MAX; i++) {
-      const p = this.sparkPool[i];
-      if (!p.alive) continue;
-      sparkDirty = true;
-      p.age += dt;
-      if (p.age >= p.maxAge) {
-        p.alive = false;
-        this.sparkPositions[i * 3 + 1] = -999;
-        continue;
+    // Update Sparks (skip scan when pool is empty)
+    if (this.activeSparkCount > 0) {
+      let sparkDirty = false;
+      for (let i = 0; i < this.SPARK_MAX; i++) {
+        const p = this.sparkPool[i];
+        if (!p.alive) continue;
+        sparkDirty = true;
+        p.age += dt;
+        if (p.age >= p.maxAge) {
+          p.alive = false;
+          this.activeSparkCount--;
+          this.sparkPositions[i * 3 + 1] = -999;
+          continue;
+        }
+        p.vy -= 18 * dt;
+        p.x += p.vx * dt;
+        p.y += p.vy * dt;
+        p.z += p.vz * dt;
+        this.sparkPositions[i * 3] = p.x;
+        this.sparkPositions[i * 3 + 1] = p.y;
+        this.sparkPositions[i * 3 + 2] = p.z;
       }
-      p.vy -= 18 * dt;
-      p.x += p.vx * dt;
-      p.y += p.vy * dt;
-      p.z += p.vz * dt;
-      this.sparkPositions[i * 3] = p.x;
-      this.sparkPositions[i * 3 + 1] = p.y;
-      this.sparkPositions[i * 3 + 2] = p.z;
-    }
-    if (sparkDirty) {
-      (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      if (sparkDirty) {
+        (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      }
     }
 
     // Weather wrap helper (infinite local box centered on focusPos)

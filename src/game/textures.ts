@@ -243,13 +243,14 @@ export function createProceduralTextures(
     all.push(t);
     return t;
   };
-  const aniso = Math.min(Math.max(maxAnisotropy, 1), 8);
   const isSoft = Boolean(options.isSoftwareGl);
   const isMob = Boolean(options.isMobile);
   const maxTex = options.maxTextureSize ?? 4096;
   const highDesktop = !isSoft && !isMob && maxTex >= 4096;
+  // Full crisp anisotropic filtering at grazing road/mountain angles (up to 16x desktop, 8x mobile)
+  const aniso = Math.min(Math.max(maxAnisotropy, 1), isMob ? 8 : 16);
 
-  // Balanced resolution tiering: crisp tiled PBR detail with dramatically faster startup & lower VRAM
+  // Balanced resolution tiering: crisp tiled PBR detail with lower VRAM on mobile/software WebGL
   const PAINT_SIZE = highDesktop ? 1024 : 512;
   const DETAIL_SIZE = isSoft ? 256 : 512;
   const SMALL_NORMAL = isSoft ? 256 : 512;
@@ -1312,7 +1313,7 @@ export function createProceduralTextures(
   );
 
   // 12. Photorealistic Seamless Fractured Basalt / Granite Rock PBR (Albedo + Normal + Roughness)
-  const ENV_SZ = isSoft ? 256 : 512;
+  const ENV_SZ = isSoft ? 256 : highDesktop ? 1024 : 512;
   const [rkC, rkCtx] = makeCanvas(ENV_SZ, ENV_SZ);
   const rkImg = rkCtx.createImageData(ENV_SZ, ENV_SZ);
   const rkd = rkImg.data;

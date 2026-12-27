@@ -96,6 +96,15 @@ export class CarPhysics {
   private world: WorldHandle;
   private _forward = new THREE.Vector3();
   private _right = new THREE.Vector3();
+  // Exact local wheel coordinates matching carModel.ts (FL=+X,+Z, FR=-X,+Z, RL=+X,-Z, RR=-X,-Z)
+  private readonly _wheelLocal = [
+    { lx: 0.746, lz: 1.43 },
+    { lx: -0.746, lz: 1.43 },
+    { lx: 0.776, lz: -1.43 },
+    { lx: -0.776, lz: -1.43 },
+  ];
+  private _yW = [0, 0, 0, 0];
+  private _rawOffsets = [0, 0, 0, 0];
 
   constructor(world: WorldHandle) {
     this.world = world;
@@ -206,15 +215,8 @@ export class CarPhysics {
   private alignToRoadSurface(instant: boolean, dt: number) {
     const sinH = Math.sin(this.heading);
     const cosH = Math.cos(this.heading);
-    // Exact local wheel coordinates matching carModel.ts (FL=+X,+Z, FR=-X,+Z, RL=+X,-Z, RR=-X,-Z)
-    const wheelLocal = [
-      { key: 'fl' as const, lx: 0.746, lz: 1.43 },
-      { key: 'fr' as const, lx: -0.746, lz: 1.43 },
-      { key: 'rl' as const, lx: 0.776, lz: -1.43 },
-      { key: 'rr' as const, lx: -0.776, lz: -1.43 },
-    ];
-
-    const yW = [0, 0, 0, 0];
+    const wheelLocal = this._wheelLocal;
+    const yW = this._yW;
     let onAnyCurb = false;
     for (let i = 0; i < 4; i++) {
       const wl = wheelLocal[i];
@@ -254,7 +256,7 @@ export class CarPhysics {
     const upYScale = Math.max(0.85, cosP * cosR);
 
     let maxExcess = 0;
-    const rawOffsets = [0, 0, 0, 0];
+    const rawOffsets = this._rawOffsets;
     for (let i = 0; i < 4; i++) {
       const wl = wheelLocal[i];
       const y1 = wl.lx * sinR;

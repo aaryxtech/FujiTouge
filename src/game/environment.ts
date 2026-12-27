@@ -46,6 +46,16 @@ export class DynamicEnvironment {
   private _snowTint = new THREE.Color(0xa6b6c9);
   private _fogColor = new THREE.Color();
   private _sunColor = new THREE.Color();
+  private _goldenColor = new THREE.Color(0xff9a52);
+  private _nightMoonColor = new THREE.Color(0x9cb9f0);
+  private _dayFogTint = new THREE.Color(0xa6bad9);
+  private _lightDir = new THREE.Vector3();
+  private _sunRight = new THREE.Vector3();
+  private _sunUp = new THREE.Vector3();
+  private _worldUp = new THREE.Vector3(0, 1, 0);
+  private _worldAlt = new THREE.Vector3(0, 0, 1);
+  private _snappedTarget = new THREE.Vector3();
+  private shadowTexelSize = 0.0371;
 
   constructor(scene: THREE.Scene, isSoftwareGl: boolean) {
     // 1. Custom GLSL Atmospheric Sky Dome with Sun, Moon, Stars & Animated Clouds
@@ -196,12 +206,14 @@ export class DynamicEnvironment {
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 260;
     const d = isMobileEnv ? 42 : 38;
+    this.shadowTexelSize = (d * 2) / shadowRes;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
     this.sunLight.shadow.bias = -0.00025;
-    this.sunLight.shadow.normalBias = 0.020;
+    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.radius = 1.6;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
@@ -335,21 +347,39 @@ export class DynamicEnvironment {
     this.skyMat.uniforms.uCloudCover.value = cloudCover;
     this.skyMat.uniforms.uLightning.value = this.state.lightningFlash;
 
-    // Update Sun / Moon Light keeping shadow frustum tightly centered around the BMW M4!
-    const lightDir = elev > -0.05 ? this._sunDir : this._sunDir.clone().negate();
-    this.sunLight.position.set(
-      carPos.x + lightDir.x * 75,
-      carPos.y + Math.max(18, lightDir.y * 75),
-      carPos.z + lightDir.z * 75,
-    );
-    this.sunLight.target.position.copy(carPos);
+    // Update Sun / Moon Light with light-space texel snapping so shadows never swim while driving!
+    if (elev > -0.05) {
+      this._lightDir.copy(this._sunDir);
+    } else {
+      this._lightDir.copy(this._sunDir).negate();
+    }
+    const dirY = Math.max(18 / 75, this._lightDir.y);
+    this._lightDir.set(this._lightDir.x, dirY, this._lightDir.z).normalize();
+
+    // Orthonormal light basis to snap target coordinates to exact shadow-map texel grid
+    const refUp = Math.abs(this._lightDir.y) > 0.98 ? this._worldAlt : this._worldUp;
+    this._sunRight.crossVectors(refUp, this._lightDir).normalize();
+    this._sunUp.crossVectors(this._lightDir, this._sunRight).normalize();
+
+    const tex = this.shadowTexelSize;
+    const rx = Math.round(carPos.dot(this._sunRight) / tex) * tex;
+    const ry = Math.round(carPos.dot(this._sunUp) / tex) * tex;
+    const rz = carPos.dot(this._lightDir);
+    this._snappedTarget
+      .set(0, 0, 0)
+      .addScaledVector(this._sunRight, rx)
+      .addScaledVector(this._sunUp, ry)
+      .addScaledVector(this._lightDir, rz);
+
+    this.sunLight.target.position.copy(this._snappedTarget);
+    this.sunLight.position.copy(this._snappedTarget).addScaledVector(this._lightDir, 75);
     this.sunLight.target.updateMatrixWorld();
 
     // Color temperature shifts warm at sunrise/sunset, cool blue moonlight at night
     const goldenFactor = Math.exp(-((elev - 0.14) ** 2) * 18) * (1 - nightF);
-    this._sunColor.setHex(0xfff4df).lerp(new THREE.Color(0xff9a52), goldenFactor);
+    this._sunColor.setHex(0xfff4df).lerp(this._goldenColor, goldenFactor);
     if (nightF > 0.5) {
-      this._sunColor.lerp(new THREE.Color(0x9cb9f0), (nightF - 0.5) * 2);
+      this._sunColor.lerp(this._nightMoonColor, (nightF - 0.5) * 2);
     }
     this.sunLight.color.copy(this._sunColor);
     const weatherDim = w === 'storm' ? 0.35 : w === 'rain' ? 0.55 : w === 'snow' ? 0.65 : 1.0;
@@ -366,7 +396,7 @@ export class DynamicEnvironment {
     // Clean aerial perspective fog preserving mid-ground mountain depth & Fuji clarity
     this._fogColor.copy(this._curHorizon);
     if (nightF < 0.35 && w === 'clear') {
-      this._fogColor.lerp(new THREE.Color(0xa6bad9), 0.22);
+      this._fogColor.lerp(this._dayFogTint, 0.22);
     }
     this._fogColor.offsetHSL(0, 0, this.state.lightningFlash * 0.25);
     this.fog.color.copy(this._fogColor);
