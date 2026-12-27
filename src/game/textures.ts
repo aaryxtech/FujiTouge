@@ -416,16 +416,16 @@ export function createProceduralTextures(
   const prd = pRghImg.data;
   const pmd = pMetImg.data;
   for (let i = 0; i < prd.length; i += 4) {
-    prd[i] = prd[i + 1] = prd[i + 2] = 104;
+    prd[i] = prd[i + 1] = prd[i + 2] = 86;
     prd[i + 3] = 255;
-    pmd[i] = pmd[i + 1] = pmd[i + 2] = 172;
+    pmd[i] = pmd[i + 1] = pmd[i + 2] = 182;
     pmd[i + 3] = 255;
   }
-  for (let i = 0; i < 3200; i++) {
+  for (let i = 0; i < 3600; i++) {
     const px = (rng() * SMALL_NORMAL) | 0;
     const py = (rng() * SMALL_NORMAL) | 0;
-    const rv = 90 + ((rng() * 38) | 0);
-    const mv = 152 + ((rng() * 52) | 0);
+    const rv = 72 + ((rng() * 38) | 0);
+    const mv = 160 + ((rng() * 52) | 0);
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const idx = (((py + dy) % SMALL_NORMAL) * SMALL_NORMAL + ((px + dx) % SMALL_NORMAL)) << 2;
@@ -1046,121 +1046,165 @@ export function createProceduralTextures(
   const taillightLensMap = reg(configureTexture(new THREE.CanvasTexture(tlC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping));
   const taillightLensNormal = heightToNormal(tlH, 1.4, 1, 1, THREE.ClampToEdgeWrapping);
 
-  // 9. Photorealistic 512×512 Japanese Paved Asphalt (direct ImageData crushed-stone aggregate — crisp & fast!)
-  const AS = 512;
+  // 9. Photorealistic Japanese Touge Asphalt (Crushed-basalt aggregate, centered dual-amber median, polished wheel tracks)
+  const AS = isSoft ? 512 : 1024;
+  const asMask = AS - 1;
+  const aSc = AS / 1024;
   const [aC, aCtx] = makeCanvas(AS, AS);
   const [aR, arCtx] = makeCanvas(AS, AS);
   const [aB, abCtx] = makeCanvas(AS, AS);
   const aImg = aCtx.createImageData(AS, AS);
   const abImg = abCtx.createImageData(AS, AS);
+  const arImg = arCtx.createImageData(AS, AS);
   const ad = aImg.data;
   const abd = abImg.data;
+  const ard = arImg.data;
   for (let y = 0; y < AS; y++) {
     const row = y * AS;
-    const mY = Math.sin(y * 0.012);
+    const mY = Math.sin(y * (0.012 / aSc));
     for (let x = 0; x < AS; x++) {
-      const mottle = (Math.sin(x * 0.018 + mY * 1.4) + Math.cos(x * 0.041 - y * 0.019)) * 7;
-      const g = (rng() * 34 - 17) | 0;
-      const v = Math.min(110, Math.max(24, (51 + mottle + g) | 0));
+      const mottle = (Math.sin(x * (0.018 / aSc) + mY * 1.4) + Math.cos(x * (0.041 / aSc) - y * (0.019 / aSc))) * 6;
+      const g = (rng() * 32 - 16) | 0;
+      const v = Math.min(104, Math.max(24, (49 + mottle + g) | 0));
       const bv = Math.min(240, Math.max(40, (128 + g * 3 + ((rng() * 32 - 16) | 0)) | 0));
+      const rv = Math.min(238, Math.max(178, (210 - g * 1.2) | 0));
       const idx = (row + x) << 2;
       ad[idx] = v;
       ad[idx + 1] = v + 2;
-      ad[idx + 2] = v + 5;
+      ad[idx + 2] = v + 4;
       ad[idx + 3] = 255;
       abd[idx] = bv;
       abd[idx + 1] = bv;
       abd[idx + 2] = bv;
       abd[idx + 3] = 255;
+      ard[idx] = rv;
+      ard[idx + 1] = rv;
+      ard[idx + 2] = rv;
+      ard[idx + 3] = 255;
     }
   }
-  // Larger crisp mineral flecks scattered directly in typed array
-  for (let i = 0; i < 24000; i++) {
+  // Crisp volcanic basalt mineral aggregate flecks scattered cleanly inside [0..AS-1]
+  const fleckCount = Math.round(48000 * aSc * aSc);
+  for (let i = 0; i < fleckCount; i++) {
     const x = (rng() * AS) | 0;
     const y = (rng() * AS) | 0;
-    const v = 36 + ((rng() * 64) | 0);
-    const bv = 80 + ((rng() * 116) | 0);
-    for (let dy = 0; dy < 2; dy++) {
-      const rOff = ((y + dy) & 1023) * AS;
-      for (let dx = 0; dx < 2; dx++) {
-        const idx = (rOff + ((x + dx) & 1023)) << 2;
+    const v = 34 + ((rng() * 68) | 0);
+    const bv = 78 + ((rng() * 124) | 0);
+    const rv = 170 + ((rng() * 64) | 0);
+    const sz = rng() > 0.72 ? 2 : 1;
+    for (let dy = 0; dy < sz; dy++) {
+      const rOff = ((y + dy) & asMask) * AS;
+      for (let dx = 0; dx < sz; dx++) {
+        const idx = (rOff + ((x + dx) & asMask)) << 2;
         ad[idx] = v;
         ad[idx + 1] = v + 2;
-        ad[idx + 2] = v + 5;
+        ad[idx + 2] = v + 4;
         abd[idx] = bv;
         abd[idx + 1] = bv;
         abd[idx + 2] = bv;
+        ard[idx] = rv;
+        ard[idx + 1] = rv;
+        ard[idx + 2] = rv;
       }
     }
   }
   aCtx.putImageData(aImg, 0, 0);
   abCtx.putImageData(abImg, 0, 0);
-  arCtx.fillStyle = '#cfcfcf';
-  arCtx.fillRect(0, 0, AS, AS);
+  arCtx.putImageData(arImg, 0, 0);
 
-  // Polished darker longitudinal wheel tracks matching reference road sheen
+  // Polished darker longitudinal wheel tracks centered in left & right driving lanes
   const drawTrack = (cx: number) => {
-    const tg = aCtx.createLinearGradient(cx - 125, 0, cx + 125, 0);
+    const halfSpan = 128 * aSc;
+    const tg = aCtx.createLinearGradient(cx - halfSpan, 0, cx + halfSpan, 0);
     tg.addColorStop(0, 'rgba(0,0,0,0)');
-    tg.addColorStop(0.5, 'rgba(12,14,18,0.32)');
+    tg.addColorStop(0.5, 'rgba(10,12,16,0.34)');
     tg.addColorStop(1, 'rgba(0,0,0,0)');
     aCtx.fillStyle = tg;
-    aCtx.fillRect(cx - 125, 0, 250, AS);
+    aCtx.fillRect(cx - halfSpan, 0, halfSpan * 2, AS);
 
-    const rg = arCtx.createLinearGradient(cx - 125, 0, cx + 125, 0);
+    const rg = arCtx.createLinearGradient(cx - halfSpan, 0, cx + halfSpan, 0);
     rg.addColorStop(0, 'rgba(205,205,205,0)');
-    rg.addColorStop(0.5, 'rgba(72,72,72,0.68)');
+    rg.addColorStop(0.5, 'rgba(84,84,84,0.62)');
     rg.addColorStop(1, 'rgba(205,205,205,0)');
     arCtx.fillStyle = rg;
-    arCtx.fillRect(cx - 125, 0, 250, AS);
+    arCtx.fillRect(cx - halfSpan, 0, halfSpan * 2, AS);
   };
-  drawTrack(300);
-  drawTrack(724);
+  drawTrack(AS * 0.285);
+  drawTrack(AS * 0.715);
 
-  // Subtle hair-line tar-sealed cracks
+  // Subtle hair-line tar-sealed road repair seams
   aCtx.strokeStyle = 'rgba(12,13,16,0.52)';
-  aCtx.lineWidth = 2.0;
+  aCtx.lineWidth = Math.max(1.2, 2.0 * aSc);
   for (let c = 0; c < 14; c++) {
-    let cx = 120 + rng() * 784;
+    let cx = AS * (0.1 + rng() * 0.8);
     let cy = rng() * AS;
     aCtx.beginPath();
     aCtx.moveTo(cx, cy);
     for (let s = 0; s < 10; s++) {
-      cx += (rng() - 0.5) * 28;
-      cy += 18 + rng() * 32;
+      cx += (rng() - 0.5) * 28 * aSc;
+      cy += (18 + rng() * 32) * aSc;
       aCtx.lineTo(cx, cy);
     }
     aCtx.stroke();
   }
 
-  // Realistic weathered white shoulder lines + subtle amber touge median stripes
+  // Crisp weathered white outer shoulder edge lines + centered double-amber touge centerline
   const drawWeatheredLine = (x: number, y: number, w: number, h: number, color: string) => {
     aCtx.fillStyle = color;
     aCtx.fillRect(x, y, w, h);
-    aCtx.fillStyle = 'rgba(46,50,56,0.58)';
-    const n = Math.floor(w * h * 0.05);
+    aCtx.fillStyle = 'rgba(42,46,52,0.54)';
+    const n = Math.floor(w * h * 0.045);
     for (let k = 0; k < n; k++) {
-      aCtx.fillRect(x + rng() * w, y + rng() * h, 2, 2);
+      aCtx.fillRect(x + rng() * w, y + rng() * h, Math.max(1.2, 2 * aSc), Math.max(1.2, 2 * aSc));
     }
   };
-  drawWeatheredLine(42, 0, 18, AS, 'rgba(228,232,236,0.88)');
-  drawWeatheredLine(AS - 60, 0, 18, AS, 'rgba(228,232,236,0.88)');
-  for (let y = 0; y < AS; y += 256) {
-    drawWeatheredLine(498, y + 24, 10, 152, 'rgba(232,182,78,0.86)');
-    drawWeatheredLine(516, y + 24, 10, 152, 'rgba(232,182,78,0.86)');
+  const edgeW = Math.round(18 * aSc);
+  const edgePad = Math.round(42 * aSc);
+  drawWeatheredLine(edgePad, 0, edgeW, AS, 'rgba(232,236,240,0.90)');
+  drawWeatheredLine(AS - edgePad - edgeW, 0, edgeW, AS, 'rgba(232,236,240,0.90)');
+
+  const centerMid = AS * 0.5;
+  const lineW = Math.round(10 * aSc);
+  const gapHalf = Math.round(6 * aSc);
+  const dashStep = Math.round(256 * aSc);
+  for (let y = 0; y < AS; y += dashStep) {
+    drawWeatheredLine(centerMid - gapHalf - lineW, y + 24 * aSc, lineW, 152 * aSc, 'rgba(236,184,72,0.90)');
+    drawWeatheredLine(centerMid + gapHalf, y + 24 * aSc, lineW, 152 * aSc, 'rgba(236,184,72,0.90)');
   }
 
   const asphaltMap = reg(configureTexture(new THREE.CanvasTexture(aC), aniso, true, 1, 1));
   const asphaltRoughness = reg(configureTexture(new THREE.CanvasTexture(aR), aniso, false, 1, 1));
-  const asphaltNormal = rgbaToNormal(abd, AS, AS, 1.85, 1, 1);
+  const asphaltNormal = rgbaToNormal(abd, AS, AS, 1.95, 1, 1);
 
-  // 10. Red & White Apex Rumble Curb
-  const [cuC, cuCtx] = makeCanvas(256, 256);
-  for (let y = 0; y < 256; y += 64) {
-    cuCtx.fillStyle = (y / 64) % 2 === 0 ? '#d92626' : '#e8eaed';
-    cuCtx.fillRect(0, y, 256, 64);
-    cuCtx.fillStyle = 'rgba(0,0,0,0.16)';
-    cuCtx.fillRect(0, y + 58, 256, 6);
+  // 10. Detailed 3D Red & White Concrete Apex Rumble Curb (concrete aggregate, expansion seams, tire scuffs)
+  const CSZ = isSoft ? 256 : 512;
+  const [cuC, cuCtx] = makeCanvas(CSZ, CSZ);
+  const blockH = CSZ / 4;
+  for (let bIdx = 0; bIdx < 4; bIdx++) {
+    const y0 = bIdx * blockH;
+    const isRed = bIdx % 2 === 0;
+    cuCtx.fillStyle = isRed ? '#c82323' : '#dfe3e8';
+    cuCtx.fillRect(0, y0, CSZ, blockH);
+
+    // Subtle concrete & brushed paint grain across block
+    for (let k = 0; k < 420; k++) {
+      const gx = rng() * CSZ;
+      const gy = y0 + rng() * (blockH - 4);
+      cuCtx.fillStyle = rng() > 0.5 ? 'rgba(0,0,0,0.09)' : 'rgba(255,255,255,0.07)';
+      cuCtx.fillRect(gx, gy, 2 + rng() * 3, 2);
+    }
+
+    // Tire rubber scuff along inner apex slope (left side = road edge)
+    const scuffGrad = cuCtx.createLinearGradient(0, 0, CSZ * 0.45, 0);
+    scuffGrad.addColorStop(0, 'rgba(18,20,24,0.28)');
+    scuffGrad.addColorStop(0.5, 'rgba(18,20,24,0.08)');
+    scuffGrad.addColorStop(1, 'rgba(18,20,24,0)');
+    cuCtx.fillStyle = scuffGrad;
+    cuCtx.fillRect(0, y0, CSZ * 0.45, blockH);
+
+    // Recessed concrete expansion joint line between blocks
+    cuCtx.fillStyle = 'rgba(0,0,0,0.34)';
+    cuCtx.fillRect(0, y0 + blockH - Math.max(4, CSZ * 0.02), CSZ, Math.max(4, CSZ * 0.02));
   }
   const curbMap = reg(configureTexture(new THREE.CanvasTexture(cuC), aniso, true, 1, 1));
 

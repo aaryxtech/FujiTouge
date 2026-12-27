@@ -155,17 +155,23 @@ export class DynamicEnvironment {
             col = mix(col, cirCol, cirAlpha * (1.0 - uCloudCover * 0.6) * 0.34);
           }
 
-          // Layered upper cumulus clouds (stay high above Mount Fuji cone & ridges!)
-          if (dir.y > 0.22) {
-            vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.08 + vec2(uTime * 0.006, uTime * 0.0025);
-            float c = fbm(cloudUv * 1.55);
-            float cover = mix(0.62, 0.28, uCloudCover);
-            float cloudAlpha = smoothstep(cover, cover + 0.26, c) * smoothstep(0.22, 0.44, dir.y);
-            vec3 cloudColDay = mix(vec3(0.92, 0.94, 0.98), vec3(1.0, 0.84, 0.68), pow(sunDot, 2.6) * 0.65);
-            vec3 cloudColNight = vec3(0.09, 0.13, 0.22);
+          // Layered volumetric cumulus clouds with sunlit upper ridges & cool shadow bases
+          if (dir.y > 0.20) {
+            vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.05 + vec2(uTime * 0.0055, uTime * 0.0022);
+            float cBase = fbm(cloudUv * 1.48);
+            float cDetail = fbm(cloudUv * 3.25 + vec2(1.7, -0.9));
+            float c = cBase * 0.72 + cDetail * 0.28;
+            float cSunShift = fbm((cloudUv + normalize(uSunDir).xz * 0.032) * 1.48) * 0.72 + cDetail * 0.28;
+            float ridgeLight = clamp((c - cSunShift) * 3.8 + 0.52, 0.0, 1.0);
+            float cover = mix(0.62, 0.27, uCloudCover);
+            float cloudAlpha = smoothstep(cover, cover + 0.24, c) * smoothstep(0.20, 0.42, dir.y);
+            vec3 cloudBaseDay = mix(vec3(0.66, 0.73, 0.84), vec3(0.76, 0.71, 0.75), pow(sunDot, 2.0) * 0.5);
+            vec3 cloudTopDay = mix(vec3(0.97, 0.98, 1.0), vec3(1.0, 0.86, 0.70), pow(sunDot, 2.4) * 0.65);
+            vec3 cloudColDay = mix(cloudBaseDay, cloudTopDay, ridgeLight);
+            vec3 cloudColNight = mix(vec3(0.06, 0.09, 0.16), vec3(0.12, 0.17, 0.28), ridgeLight);
             vec3 cloudCol = mix(cloudColDay, cloudColNight, uNightFactor);
-            cloudCol = mix(cloudCol, vec3(0.24, 0.28, 0.36), max(0.0, uCloudCover - 0.55) * 1.3);
-            col = mix(col, cloudCol, cloudAlpha * 0.72);
+            cloudCol = mix(cloudCol, vec3(0.22, 0.26, 0.34), max(0.0, uCloudCover - 0.52) * 1.25);
+            col = mix(col, cloudCol, cloudAlpha * 0.78);
           }
 
           // Storm lightning sky flash
@@ -189,7 +195,7 @@ export class DynamicEnvironment {
     this.sunLight.shadow.mapSize.height = shadowRes;
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 260;
-    const d = 46;
+    const d = isMobileEnv ? 42 : 38;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;

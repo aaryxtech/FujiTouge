@@ -364,6 +364,7 @@ export function buildFujiWorld(
   let curbVertOffset = 0;
 
   const railPositions: number[] = [];
+  const railUVs: number[] = [];
   const railIndices: number[] = [];
   let railVertOffset = 0;
 
@@ -395,51 +396,84 @@ export function buildFujiWorld(
       const sNext = trackSamples[(i + 1) % SAMPLE_COUNT];
       if (Math.abs(s.curvature) > 0.35) {
         const side = s.curvature > 0 ? 1 : -1;
-        const inner = halfRoadWidth - 0.15;
-        const outer = halfRoadWidth + 0.95;
+        const innerLip = halfRoadWidth - 0.15;
+        const innerTop = halfRoadWidth + 0.08;
+        const outerTop = halfRoadWidth + 0.92;
+        const outerFoot = halfRoadWidth + 0.98;
         const v0 = s.s * 0.25;
         const v1 = sNext.s * 0.25;
         const b0 = Math.sin(s.bank) * halfRoadWidth * side;
         const b1 = Math.sin(sNext.bank) * halfRoadWidth * side;
 
         curbPositions.push(
-          s.x + s.rx * side * inner, s.y + 0.11 + b0, s.z + s.rz * side * inner,
-          s.x + s.rx * side * outer, s.y + 0.14 + b0, s.z + s.rz * side * outer,
-          sNext.x + sNext.rx * side * inner, sNext.y + 0.11 + b1, sNext.z + sNext.rz * side * inner,
-          sNext.x + sNext.rx * side * outer, sNext.y + 0.14 + b1, sNext.z + sNext.rz * side * outer,
+          s.x + s.rx * side * innerLip, s.y + 0.085 + b0, s.z + s.rz * side * innerLip,
+          s.x + s.rx * side * innerTop, s.y + 0.135 + b0, s.z + s.rz * side * innerTop,
+          s.x + s.rx * side * outerTop, s.y + 0.150 + b0, s.z + s.rz * side * outerTop,
+          s.x + s.rx * side * outerFoot, s.y - 0.060 + b0, s.z + s.rz * side * outerFoot,
+          sNext.x + sNext.rx * side * innerLip, sNext.y + 0.085 + b1, sNext.z + sNext.rz * side * innerLip,
+          sNext.x + sNext.rx * side * innerTop, sNext.y + 0.135 + b1, sNext.z + sNext.rz * side * innerTop,
+          sNext.x + sNext.rx * side * outerTop, sNext.y + 0.150 + b1, sNext.z + sNext.rz * side * outerTop,
+          sNext.x + sNext.rx * side * outerFoot, sNext.y - 0.060 + b1, sNext.z + sNext.rz * side * outerFoot,
         );
-        curbUVs.push(0, v0, 1, v0, 0, v1, 1, v1);
-        if (side > 0) {
-          curbIndices.push(curbVertOffset, curbVertOffset + 1, curbVertOffset + 2);
-          curbIndices.push(curbVertOffset + 1, curbVertOffset + 3, curbVertOffset + 2);
-        } else {
-          curbIndices.push(curbVertOffset, curbVertOffset + 2, curbVertOffset + 1);
-          curbIndices.push(curbVertOffset + 1, curbVertOffset + 2, curbVertOffset + 3);
+        curbUVs.push(
+          0.0, v0, 0.22, v0, 0.94, v0, 1.0, v0,
+          0.0, v1, 0.22, v1, 0.94, v1, 1.0, v1,
+        );
+        for (let k = 0; k < 3; k++) {
+          if (side > 0) {
+            curbIndices.push(curbVertOffset + k, curbVertOffset + k + 1, curbVertOffset + k + 4);
+            curbIndices.push(curbVertOffset + k + 1, curbVertOffset + k + 5, curbVertOffset + k + 4);
+          } else {
+            curbIndices.push(curbVertOffset + k, curbVertOffset + k + 4, curbVertOffset + k + 1);
+            curbIndices.push(curbVertOffset + k + 1, curbVertOffset + k + 4, curbVertOffset + k + 5);
+          }
         }
-        curbVertOffset += 4;
+        curbVertOffset += 8;
       }
 
+      // 3D Corrugated W-Beam Guardrail cross-section (5 profile vertices -> 4 beveled quads per segment)
+      const wProfile: Array<[number, number]> = [
+        [-0.02, 0.52],  // bottom return lip
+        [0.075, 0.56],  // lower ridge facing road
+        [-0.005, 0.695], // center corrugated trough
+        [0.075, 0.83],  // upper ridge facing road
+        [-0.02, 0.87],  // top return lip
+      ];
       for (const side of [-1, 1]) {
         const gDist = halfRoadWidth + shoulderW;
-        const hLow = 0.56;
-        const hHigh = 0.90;
-        const x0 = s.x + s.rx * side * gDist;
         const y0 = s.y + Math.sin(s.bank) * halfRoadWidth * side;
-        const z0 = s.z + s.rz * side * gDist;
-
-        const x1 = sNext.x + sNext.rx * side * gDist;
         const y1 = sNext.y + Math.sin(sNext.bank) * halfRoadWidth * side;
-        const z1 = sNext.z + sNext.rz * side * gDist;
+        const u0 = s.s * 0.25;
+        const u1 = sNext.s * 0.25;
 
-        railPositions.push(
-          x0, y0 + hLow, z0,
-          x0, y0 + hHigh, z0,
-          x1, y1 + hLow, z1,
-          x1, y1 + hHigh, z1,
-        );
-        railIndices.push(railVertOffset, railVertOffset + 1, railVertOffset + 2);
-        railIndices.push(railVertOffset + 1, railVertOffset + 3, railVertOffset + 2);
-        railVertOffset += 4;
+        for (let k = 0; k < 5; k++) {
+          const [inOff, hOff] = wProfile[k];
+          const d = gDist - inOff;
+          railPositions.push(
+            s.x + s.rx * side * d, y0 + hOff, s.z + s.rz * side * d,
+          );
+          railUVs.push(u0, k * 0.25);
+        }
+        for (let k = 0; k < 5; k++) {
+          const [inOff, hOff] = wProfile[k];
+          const d = gDist - inOff;
+          railPositions.push(
+            sNext.x + sNext.rx * side * d, y1 + hOff, sNext.z + sNext.rz * side * d,
+          );
+          railUVs.push(u1, k * 0.25);
+        }
+        for (let k = 0; k < 4; k++) {
+          const a = railVertOffset + k;
+          const b = a + 1;
+          const c = a + 5;
+          const d = b + 5;
+          if (side < 0) {
+            railIndices.push(a, b, c, b, d, c);
+          } else {
+            railIndices.push(a, c, b, b, c, d);
+          }
+        }
+        railVertOffset += 10;
       }
     }
   }
@@ -575,6 +609,40 @@ export function buildFujiWorld(
           vec3 splatCol = mix(grassCol, soilCol, soilMask);
           splatCol = mix(splatCol, rockCol * 1.18, rockMask);
           diffuseColor.rgb *= splatCol * 1.95;
+
+          float wbSplatRock = rockMask;
+          float wbSplatSoil = soilMask;
+          float wbSplatBump = mix(
+            dot(soilCol, vec3(0.299, 0.587, 0.114)) * 0.45,
+            dot(rockCol, vec3(0.299, 0.587, 0.114)),
+            rockMask
+          );
+          `,
+        )
+        .replace(
+          '#include <roughnessmap_fragment>',
+          /* glsl */ `
+          #include <roughnessmap_fragment>
+          roughnessFactor = clamp(mix(mix(0.95, 0.91, wbSplatSoil), 0.84, wbSplatRock), 0.78, 0.98);
+          `,
+        )
+        .replace(
+          '#include <normal_fragment_maps>',
+          /* glsl */ `
+          #include <normal_fragment_maps>
+          {
+            vec3 wbPosDx = dFdx(-vViewPosition);
+            vec3 wbPosDy = dFdy(-vViewPosition);
+            vec3 wbR1 = cross(wbPosDy, normal);
+            vec3 wbR2 = cross(normal, wbPosDx);
+            float wbDet = dot(wbPosDx, wbR1);
+            if (abs(wbDet) > 1e-6) {
+              float wbDhx = dFdx(wbSplatBump);
+              float wbDhy = dFdy(wbSplatBump);
+              vec3 wbSurfGrad = sign(wbDet) * (wbDhx * wbR1 + wbDhy * wbR2);
+              normal = normalize(abs(wbDet) * normal - (0.32 + 0.90 * wbSplatRock) * wbSurfGrad);
+            }
+          }
           `,
         );
     };
@@ -655,19 +723,26 @@ export function buildFujiWorld(
       }),
     );
     const curbMesh = new THREE.Mesh(curbGeo, curbMat);
+    curbMesh.castShadow = true;
     curbMesh.receiveShadow = true;
     group.add(curbMesh);
   }
 
   const railGeo = regGeo(new THREE.BufferGeometry());
   railGeo.setAttribute('position', new THREE.Float32BufferAttribute(railPositions, 3));
+  railGeo.setAttribute('uv', new THREE.Float32BufferAttribute(railUVs, 2));
   railGeo.setIndex(railIndices);
   railGeo.computeVertexNormals();
   const railMat = regMat(
     new THREE.MeshStandardMaterial({
-      color: 0xaab2bc,
-      metalness: 0.68,
-      roughness: 0.42,
+      color: 0xb7c0ca,
+      map: textures.brushedMetalMap,
+      normalMap: textures.brushedMetalNormal,
+      normalScale: new THREE.Vector2(0.45, 0.45),
+      roughnessMap: textures.brushedMetalRoughness,
+      metalness: 0.76,
+      roughness: 0.44,
+      envMapIntensity: 0.52,
       side: THREE.DoubleSide,
     }),
   );
@@ -676,22 +751,24 @@ export function buildFujiWorld(
   railMesh.receiveShadow = true;
   group.add(railMesh);
 
-  // Guardrail posts & amber reflectors (extended deeply into shoulder embankment — zero floating bases)
+  // Guardrail H-beam posts, stand-off spacer blocks & top-mounted amber reflectors (zero rail clipping)
   const postStep = 4;
   const postCount = Math.floor(SAMPLE_COUNT / postStep) * 2;
-  const postGeo = regGeo(new THREE.BoxGeometry(0.14, 1.45, 0.14));
+  const postGeo = regGeo(new THREE.BoxGeometry(0.11, 1.55, 0.12));
+  const spacerGeo = regGeo(new THREE.BoxGeometry(0.10, 0.24, 0.10));
   const postMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x525862, metalness: 0.52, roughness: 0.58 }),
+    new THREE.MeshStandardMaterial({ color: 0x525862, metalness: 0.58, roughness: 0.54, envMapIntensity: 0.35 }),
   );
   const postInst = new THREE.InstancedMesh(postGeo, postMat, postCount);
+  const spacerInst = new THREE.InstancedMesh(spacerGeo, postMat, postCount);
 
-  const reflectorGeo = regGeo(new THREE.BoxGeometry(0.12, 0.16, 0.06));
+  const reflectorGeo = regGeo(new THREE.BoxGeometry(0.08, 0.12, 0.05));
   const reflectorMat = regMat(
     new THREE.MeshStandardMaterial({
       color: 0xffaa00,
       emissive: new THREE.Color(0xff8800),
-      emissiveIntensity: 0.85,
-      roughness: 0.25,
+      emissiveIntensity: 0.90,
+      roughness: 0.22,
     }),
   );
   const reflectorInst = new THREE.InstancedMesh(reflectorGeo, reflectorMat, postCount);
@@ -701,18 +778,23 @@ export function buildFujiWorld(
   for (let i = 0; i < SAMPLE_COUNT; i += postStep) {
     const s = trackSamples[i];
     for (const side of [-1, 1]) {
-      const dist = halfRoadWidth + shoulderW + 0.06;
+      const dist = halfRoadWidth + shoulderW + 0.11;
       const b = Math.sin(s.bank) * halfRoadWidth * side;
-      dummy.position.set(s.x + s.rx * side * dist, s.y + b + 0.22, s.z + s.rz * side * dist);
-      dummy.rotation.set(0, Math.atan2(s.tx, s.tz), 0);
+      const yaw = Math.atan2(s.tx, s.tz);
+      dummy.position.set(s.x + s.rx * side * dist, s.y + b + 0.18, s.z + s.rz * side * dist);
+      dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       postInst.setMatrixAt(pIdx, dummy.matrix);
 
+      dummy.position.set(s.x + s.rx * side * (dist - 0.07), s.y + b + 0.70, s.z + s.rz * side * (dist - 0.07));
+      dummy.updateMatrix();
+      spacerInst.setMatrixAt(pIdx, dummy.matrix);
+
       dummy.position.set(
-        s.x + s.rx * side * (dist - 0.12),
-        s.y + b + 0.78,
-        s.z + s.rz * side * (dist - 0.12),
+        s.x + s.rx * side * (dist - 0.05),
+        s.y + b + 0.95,
+        s.z + s.rz * side * (dist - 0.05),
       );
       dummy.updateMatrix();
       reflectorInst.setMatrixAt(pIdx, dummy.matrix);
@@ -720,12 +802,15 @@ export function buildFujiWorld(
     }
   }
   postInst.count = pIdx;
+  spacerInst.count = pIdx;
   reflectorInst.count = pIdx;
   postInst.instanceMatrix.needsUpdate = true;
+  spacerInst.instanceMatrix.needsUpdate = true;
   reflectorInst.instanceMatrix.needsUpdate = true;
   postInst.computeBoundingSphere();
+  spacerInst.computeBoundingSphere();
   reflectorInst.computeBoundingSphere();
-  group.add(postInst, reflectorInst);
+  group.add(postInst, spacerInst, reflectorInst);
 
   // === 3. Lake Kawaguchiko Basin (Expanded panoramic mirror lake reflecting Mount Fuji!) ===
   const lakeCenter = new THREE.Vector3(-25, -1.6, -575);
@@ -1730,16 +1815,19 @@ export function buildFujiWorld(
   gantryGroup.rotation.y = Math.atan2(startSample.tx, startSample.tz);
 
   const gantrySteelMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x1b2029, metalness: 0.78, roughness: 0.36 }),
+    new THREE.MeshStandardMaterial({ color: 0x1b2029, metalness: 0.78, roughness: 0.36, envMapIntensity: 0.45 }),
   );
-  const gantryW = roadWidth + 5.2;
+  const gantryW = roadWidth + shoulderW * 2 + 2.4;
   for (const side of [-1, 1]) {
-    const pillar = new THREE.Mesh(new THREE.BoxGeometry(0.65, 8.2, 0.65), gantrySteelMat);
-    pillar.position.set(side * (gantryW * 0.5), 4.0, 0);
+    const pillar = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.62, 9.0, 0.62)), gantrySteelMat);
+    pillar.position.set(side * (gantryW * 0.5), 3.6, 0);
     pillar.castShadow = true;
     gantryGroup.add(pillar);
+    const footing = new THREE.Mesh(regGeo(new THREE.BoxGeometry(0.96, 1.3, 0.96)), gantrySteelMat);
+    footing.position.set(side * (gantryW * 0.5), -0.35, 0);
+    gantryGroup.add(footing);
   }
-  const crossBeam = new THREE.Mesh(new THREE.BoxGeometry(gantryW + 1.0, 0.9, 0.9), gantrySteelMat);
+  const crossBeam = new THREE.Mesh(regGeo(new THREE.BoxGeometry(gantryW + 1.0, 0.9, 0.9)), gantrySteelMat);
   crossBeam.position.set(0, 7.6, 0);
   crossBeam.castShadow = true;
   gantryGroup.add(crossBeam);
@@ -1755,10 +1843,10 @@ export function buildFujiWorld(
     }),
   );
   bannerMatRef = bannerMat;
-  const bannerFront = new THREE.Mesh(new THREE.PlaneGeometry(gantryW - 0.6, 2.05), bannerMat);
+  const bannerFront = new THREE.Mesh(new THREE.PlaneGeometry(gantryW - 0.8, 2.05), bannerMat);
   bannerFront.position.set(0, 7.6, 0.48);
   gantryGroup.add(bannerFront);
-  const bannerBack = new THREE.Mesh(new THREE.PlaneGeometry(gantryW - 0.6, 2.05), bannerMat);
+  const bannerBack = new THREE.Mesh(new THREE.PlaneGeometry(gantryW - 0.8, 2.05), bannerMat);
   bannerBack.rotation.y = Math.PI;
   bannerBack.position.set(0, 7.6, -0.48);
   gantryGroup.add(bannerBack);
@@ -1788,12 +1876,12 @@ export function buildFujiWorld(
   const buildToriiGate = (width: number, height: number) => {
     const t = new THREE.Group();
     for (const side of [-1, 1]) {
-      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, height, 14), toriiRedMat);
-      col.position.set(side * (width * 0.46), height * 0.5, 0);
+      const col = new THREE.Mesh(new THREE.CylinderGeometry(0.42, 0.5, height + 0.6, 14), toriiRedMat);
+      col.position.set(side * (width * 0.46), height * 0.5 - 0.25, 0);
       col.castShadow = true;
       t.add(col);
-      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.62, 1.3, 14), toriiBlackMat);
-      base.position.set(side * (width * 0.46), 0.65, 0);
+      const base = new THREE.Mesh(new THREE.CylinderGeometry(0.56, 0.64, 2.0, 14), toriiBlackMat);
+      base.position.set(side * (width * 0.46), 0.25, 0);
       t.add(base);
     }
     const kasagi = new THREE.Mesh(new THREE.BoxGeometry(width + 4.0, 0.85, 1.1), toriiRedMat);
@@ -1814,7 +1902,7 @@ export function buildFujiWorld(
 
   for (const distFrac of [0.06, 0.25, 0.62]) {
     const ts = sampleTrackAtDistance(trackLength * distFrac);
-    const torii = buildToriiGate(roadWidth + 4.8, 9.6);
+    const torii = buildToriiGate(roadWidth + shoulderW * 2 + 2.6, 9.6);
     torii.position.set(ts.x, ts.y, ts.z);
     torii.rotation.y = Math.atan2(ts.tx, ts.tz);
     group.add(torii);
@@ -1822,11 +1910,19 @@ export function buildFujiWorld(
 
   const lampStep = 32;
   const lampPoleCount = Math.floor(SAMPLE_COUNT / lampStep);
-  const lampPoleGeo = regGeo(new THREE.CylinderGeometry(0.11, 0.16, 9.2, 8));
-  const lampArmGeo = regGeo(new THREE.BoxGeometry(2.6, 0.14, 0.14));
-  const lampHeadGeo = regGeo(new THREE.BoxGeometry(0.95, 0.16, 0.42));
+  const lampPoleGeo = regGeo(new THREE.CylinderGeometry(0.095, 0.16, 7.9, 10));
+  const swanCurve = new THREE.CatmullRomCurve3([
+    new THREE.Vector3(0.0, 0.0, 0),
+    new THREE.Vector3(0.28, 0.88, 0),
+    new THREE.Vector3(1.15, 1.48, 0),
+    new THREE.Vector3(2.15, 1.56, 0),
+  ]);
+  const lampArmGeo = regGeo(new THREE.TubeGeometry(swanCurve, 12, 0.065, 8, false));
+  const lampCasingGeo = regGeo(new THREE.BoxGeometry(0.86, 0.11, 0.36));
+  const lampHeadGeo = regGeo(new THREE.BoxGeometry(0.68, 0.05, 0.26));
   const lampPoleInst = new THREE.InstancedMesh(lampPoleGeo, gantrySteelMat, lampPoleCount);
   const lampArmInst = new THREE.InstancedMesh(lampArmGeo, gantrySteelMat, lampPoleCount);
+  const lampCasingInst = new THREE.InstancedMesh(lampCasingGeo, gantrySteelMat, lampPoleCount);
   const lampHeadInst = new THREE.InstancedMesh(lampHeadGeo, lampBulbMat, lampPoleCount);
 
   for (let idx = 0; idx < lampPoleCount; idx++) {
@@ -1837,36 +1933,45 @@ export function buildFujiWorld(
     const py = s.y + Math.sin(s.bank) * halfRoadWidth * side;
     const pz = s.z + s.rz * side * dist;
     const yaw = Math.atan2(s.tx, s.tz);
+    const armYaw = yaw + (side < 0 ? Math.PI : 0);
 
     // Pole extends 1.6m below shoulder surface so zero lamp bases ever float on sloped verges
-    dummy.position.set(px, py + 3.0, pz);
+    dummy.position.set(px, py + 2.35, pz);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
     lampPoleInst.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(px - s.rx * side * 1.15, py + 7.55, pz - s.rz * side * 1.15);
+    dummy.position.set(px, py + 6.22, pz);
+    dummy.rotation.set(0, armYaw, 0);
     dummy.updateMatrix();
     lampArmInst.setMatrixAt(idx, dummy.matrix);
 
-    dummy.position.set(px - s.rx * side * 2.1, py + 7.42, pz - s.rz * side * 2.1);
+    dummy.position.set(px - s.rx * side * 2.15, py + 7.78, pz - s.rz * side * 2.15);
+    dummy.rotation.set(0, armYaw, 0);
+    dummy.updateMatrix();
+    lampCasingInst.setMatrixAt(idx, dummy.matrix);
+
+    dummy.position.set(px - s.rx * side * 2.15, py + 7.72, pz - s.rz * side * 2.15);
     dummy.updateMatrix();
     lampHeadInst.setMatrixAt(idx, dummy.matrix);
 
     if (idx % 5 === 0 && lampLights.length < 5) {
       const pl = new THREE.PointLight(0xffb866, 0, 52, 1.5);
-      pl.position.set(px - s.rx * side * 2.1, py + 7.1, pz - s.rz * side * 2.1);
+      pl.position.set(px - s.rx * side * 2.15, py + 7.35, pz - s.rz * side * 2.15);
       group.add(pl);
       lampLights.push(pl);
     }
   }
   lampPoleInst.instanceMatrix.needsUpdate = true;
   lampArmInst.instanceMatrix.needsUpdate = true;
+  lampCasingInst.instanceMatrix.needsUpdate = true;
   lampHeadInst.instanceMatrix.needsUpdate = true;
   lampPoleInst.computeBoundingSphere();
   lampArmInst.computeBoundingSphere();
+  lampCasingInst.computeBoundingSphere();
   lampHeadInst.computeBoundingSphere();
-  group.add(lampPoleInst, lampArmInst, lampHeadInst);
+  group.add(lampPoleInst, lampArmInst, lampCasingInst, lampHeadInst);
 
   const lanternCount = 34;
   const stoneMat = regMat(
@@ -2644,20 +2749,28 @@ export function buildFujiWorld(
     group.add(chevPoles, chevBoards);
   }
 
+  const speedBackGeo = regGeo(new THREE.CylinderGeometry(0.47, 0.47, 0.036, 24));
+  speedBackGeo.rotateX(Math.PI / 2);
+  const speedFaceGeo = regGeo(new THREE.CircleGeometry(0.45, 24));
   for (const frac of [0.10, 0.34, 0.54, 0.78, 0.92]) {
     const s = sampleTrackAtDistance(trackLength * frac);
     const dist = halfRoadWidth + shoulderW + 0.95;
     const sx = s.x + s.rx * dist;
     const sz = s.z + s.rz * dist;
     const sy = s.y + Math.sin(s.bank) * halfRoadWidth;
+    const signYaw = Math.atan2(-s.tx, -s.tz);
     const pole = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.06, 0.07, 4.6, 8)), signPoleMat);
     pole.position.set(sx, sy + 0.95, sz);
     group.add(pole);
 
-    const disc = new THREE.Mesh(regGeo(new THREE.CircleGeometry(0.46, 24)), speedMat);
-    disc.position.set(sx, sy + 3.05, sz);
-    disc.rotation.y = Math.atan2(-s.tx, -s.tz);
-    group.add(disc);
+    const signGrp = new THREE.Group();
+    signGrp.position.set(sx, sy + 3.05, sz);
+    signGrp.rotation.y = signYaw;
+    const backPlate = new THREE.Mesh(speedBackGeo, signPoleMat);
+    const disc = new THREE.Mesh(speedFaceGeo, speedMat);
+    disc.position.z = 0.022;
+    signGrp.add(backPlate, disc);
+    group.add(signGrp);
   }
 
   for (const frac of [0.03, 0.22, 0.68]) {

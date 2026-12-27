@@ -62,9 +62,11 @@ export class FujiGameEngine {
   private particles!: ParticleSystem;
   private env!: DynamicEnvironment;
 
-  // Dynamic CubeCamera for crisp real-time reflections of Mount Fuji & sky onto M4 clearcoat!
+  // Dynamic CubeCamera + PMREMGenerator for crisp GGX outdoor reflections of Mount Fuji & sky
   private cubeRenderTarget: THREE.WebGLCubeRenderTarget | null = null;
   private cubeCamera: THREE.CubeCamera | null = null;
+  private pmremGenerator: THREE.PMREMGenerator | null = null;
+  private envRenderTarget: THREE.WebGLRenderTarget | null = null;
   private lastProbeTimeOfDay = -1;
   private lastProbeWeather = '';
   private ready = false;
@@ -133,7 +135,7 @@ export class FujiGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 0.92;
+    this.renderer.toneMappingExposure = 0.96;
     const maxDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 1.25 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -156,11 +158,14 @@ export class FujiGameEngine {
     await nextTick();
     if (this.disposed) return;
 
-    // Step 1: Studio Environment Reflection Baseline
-    const pmrem = new THREE.PMREMGenerator(this.renderer);
-    this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
-    this.scene.environmentIntensity = 0.38;
-    pmrem.dispose();
+    // Step 1: Environment Reflection Generator (outdoor Mount Fuji PMREM baked right after world assembly)
+    this.pmremGenerator = new THREE.PMREMGenerator(this.renderer);
+    this.pmremGenerator.compileCubemapShader();
+    if (this.isSoftwareGl) {
+      this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
+      this.scene.environment = this.envRenderTarget.texture;
+      this.scene.environmentIntensity = 0.28;
+    }
     this.callbacks.onLoadProgress?.(14, 'Generating automotive & world textures');
     await nextTick();
     if (this.disposed) return;
@@ -208,9 +213,22 @@ export class FujiGameEngine {
     if (this.disposed) return;
 
     if (!this.isSoftwareGl) {
-      this.composer = new EffectComposer(this.renderer);
+      const pr = this.renderer.getPixelRatio();
+      const maxSamples = this.renderer.capabilities.maxSamples || 0;
+      const msaaSamples = Math.min(this.isMobileEnv ? 2 : 4, maxSamples);
+      const msaaTarget = new THREE.WebGLRenderTarget(
+        Math.max(1, Math.floor(width * pr)),
+        Math.max(1, Math.floor(height * pr)),
+        {
+          type: THREE.HalfFloatType,
+          samples: msaaSamples,
+        },
+      );
+      this.composer = new EffectComposer(this.renderer, msaaTarget);
+      this.composer.setPixelRatio(pr);
+      this.composer.setSize(width, height);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.032, 0.20, 1.85);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.028, 0.22, 1.65);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
 
@@ -255,7 +273,7 @@ export class FujiGameEngine {
   }
 
   private updateDynamicReflectionProbe() {
-    if (!this.cubeCamera || !this.cubeRenderTarget || !this.carModel || !this.world) return;
+    if (!this.cubeCamera || !this.cubeRenderTarget || !this.pmremGenerator || !this.carModel || !this.world) return;
     const reflector = this.world.reflectorObject;
     const prevReflVis = reflector ? reflector.visible : false;
     this.carModel.root.visible = false;
@@ -264,11 +282,18 @@ export class FujiGameEngine {
     this.cubeCamera.update(this.renderer, this.scene);
     this.carModel.root.visible = true;
     if (reflector) reflector.visible = prevReflVis;
+
+    const prevEnvRt = this.envRenderTarget;
+    this.envRenderTarget = this.pmremGenerator.fromCubemap(this.cubeRenderTarget.texture);
+    this.scene.environment = this.envRenderTarget.texture;
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.68, 0.44, this.env.state.nightFactor);
+    prevEnvRt?.dispose();
     for (const pm of this.carModel.paintMaterials) {
-      pm.envMap = this.cubeRenderTarget.texture;
+      pm.envMap = null;
     }
-    this.carModel.glassMaterial.envMap = this.cubeRenderTarget.texture;
-    this.carModel.carbonMaterial.envMap = this.cubeRenderTarget.texture;
+    this.carModel.glassMaterial.envMap = null;
+    this.carModel.carbonMaterial.envMap = null;
+
     this.lastProbeTimeOfDay = this.env.state.timeOfDay;
     this.lastProbeWeather = this.env.state.activeWeather;
   }
@@ -608,18 +633,21 @@ export class FujiGameEngine {
       this.camLook.lerp(this._vecB, 1 - Math.exp(-dt * 12));
       targetFov = 60 + (p.absSpeed / 78) * 14;
     } else {
-      // Dynamic default Chase Cam with drift swing, smooth throttle pull-back & speed FOV warp
-      const driftSwing = THREE.MathUtils.clamp(-p.driftAngleRad * 0.65, -0.42, 0.42);
+      // Dynamic default Chase Cam with drift swing, subtle apex look-ahead & smooth speed FOV
+      const driftSwing = THREE.MathUtils.clamp(-p.driftAngleRad * 0.58, -0.38, 0.38);
       const ang = p.heading + driftSwing;
       const sA = Math.sin(ang);
       const cA = Math.cos(ang);
-      const accelPull = p.throttleApplied * 0.35 - (p.isBraking ? 0.28 : 0);
-      const dist = 6.25 + (p.absSpeed / 78) * 1.1 + accelPull;
-      this._vecA.set(p.position.x - sA * dist, p.position.y + 2.28, p.position.z - cA * dist);
-      this._vecB.set(p.position.x + sinH * 9.5, p.position.y + 1.02, p.position.z + cosH * 9.5);
-      this.camPos.lerp(this._vecA, 1 - Math.exp(-dt * 8.2));
-      this.camLook.lerp(this._vecB, 1 - Math.exp(-dt * 11.2));
-      targetFov = 58 + (p.absSpeed / 78) * 13;
+      const lookAng = p.heading + THREE.MathUtils.clamp(p.steerAngle * 0.24 - p.driftAngleRad * 0.18, -0.22, 0.22);
+      const sL = Math.sin(lookAng);
+      const cL = Math.cos(lookAng);
+      const accelPull = p.throttleApplied * 0.32 - (p.isBraking ? 0.26 : 0);
+      const dist = 6.20 + (p.absSpeed / 78) * 1.0 + accelPull;
+      this._vecA.set(p.position.x - sA * dist, p.position.y + 2.26, p.position.z - cA * dist);
+      this._vecB.set(p.position.x + sL * 9.8, p.position.y + 1.02, p.position.z + cL * 9.8);
+      this.camPos.lerp(this._vecA, 1 - Math.exp(-dt * 8.4));
+      this.camLook.lerp(this._vecB, 1 - Math.exp(-dt * 11.4));
+      targetFov = 57 + (p.absSpeed / 78) * 11;
     }
 
     // Apply decaying camera shake (impacts + gentle rumble + gravel)
@@ -839,6 +867,8 @@ export class FujiGameEngine {
     this.env?.dispose();
     this.world?.dispose();
     this.textures?.disposeAll();
+    this.envRenderTarget?.dispose();
+    this.pmremGenerator?.dispose();
     this.cubeRenderTarget?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();
