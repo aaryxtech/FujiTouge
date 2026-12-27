@@ -344,8 +344,12 @@ export class FujiGameEngine {
   private handleVisibilityChange = () => {
     if (document.hidden) {
       this.clearAllInputs();
+      this.audio.setPaused(true);
     } else {
       this.lastTime = performance.now();
+      if (this.phase === 'playing') {
+        this.audio.setPaused(false);
+      }
     }
   };
 
@@ -478,13 +482,16 @@ export class FujiGameEngine {
     this.callbacks.onPhaseChange(phase);
     if (phase !== 'playing') {
       this.clearAllInputs();
+      this.audio.setPaused(true);
     } else {
       this.lastTime = performance.now();
+      this.audio.setPaused(false);
     }
   }
 
   public restartRun() {
     this.audio.unlock();
+    this.audio.reset();
     this.particles.breakSkidTracks();
     this.physics.reset(true);
     this.syncCarTransform();
@@ -804,6 +811,7 @@ export class FujiGameEngine {
           }
         }
         if (ev.justShiftedUp) this.audio.playShiftBark();
+        if (ev.justShiftedDown) this.audio.playShiftDown();
         if (ev.blowOffTriggered) this.audio.playBlowOff();
         if (ev.overrunPop) this.audio.playExhaustPop(0.65);
 
@@ -844,7 +852,11 @@ export class FujiGameEngine {
         boost: this.physics.boost,
         speedMps: this.physics.absSpeed,
         slip: this.physics.rearSlipIntensity,
+        brake: this.phase === 'playing' ? this.physics.brakeApplied : 0,
         isBraking: this.phase === 'playing' && this.physics.isBraking,
+        gear: this.physics.gear,
+        surface: this.physics.surface,
+        cameraMode: this.config.cameraMode,
         weather: this.env.state.activeWeather,
         isPaused: this.phase !== 'playing',
       });
