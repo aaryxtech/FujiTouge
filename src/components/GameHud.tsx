@@ -161,10 +161,19 @@ const ControlButton: React.FC<ControlButtonProps> = ({
     const handleVis = () => {
       if (document.hidden) triggerRelease();
     };
+    const handleWinPointerEnd = (e: PointerEvent) => {
+      if (pressedRef.current && (activePointerIdRef.current === null || e.pointerId === activePointerIdRef.current)) {
+        triggerRelease();
+      }
+    };
     window.addEventListener('blur', handleBlur);
+    window.addEventListener('pointerup', handleWinPointerEnd);
+    window.addEventListener('pointercancel', handleWinPointerEnd);
     document.addEventListener('visibilitychange', handleVis);
     return () => {
       window.removeEventListener('blur', handleBlur);
+      window.removeEventListener('pointerup', handleWinPointerEnd);
+      window.removeEventListener('pointercancel', handleWinPointerEnd);
       document.removeEventListener('visibilitychange', handleVis);
       triggerRelease();
     };

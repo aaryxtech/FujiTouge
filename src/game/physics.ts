@@ -403,7 +403,7 @@ export class CarPhysics {
         // Simultaneous throttle + brake prioritizes clean braking
         targetThrottle = 0;
         targetBrake = rawBrakeIn;
-        if (!manualShift && vLong <= 0.15 && this.stopBrakeReleased) {
+        if (!manualShift && rawThrottleIn < 0.08 && vLong <= 0.15 && this.stopBrakeReleased) {
           wantsReverse = true;
           targetThrottle = rawBrakeIn;
           targetBrake = 0;

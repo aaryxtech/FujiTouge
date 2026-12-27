@@ -344,6 +344,8 @@ export class FujiGameEngine {
   private handleVisibilityChange = () => {
     if (document.hidden) {
       this.clearAllInputs();
+    } else {
+      this.lastTime = performance.now();
     }
   };
 
@@ -467,6 +469,8 @@ export class FujiGameEngine {
     this.callbacks.onPhaseChange(phase);
     if (phase !== 'playing') {
       this.clearAllInputs();
+    } else {
+      this.lastTime = performance.now();
     }
   }
 

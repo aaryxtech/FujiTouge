@@ -1226,14 +1226,17 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   const exhaustChromeMat = new THREE.MeshPhysicalMaterial({
     color: 0x9aa4b2,
-    map: textures.brushedMetalMap,
-    normalMap: textures.brushedMetalNormal,
-    normalScale: new THREE.Vector2(0.28, 0.28),
-    roughnessMap: textures.brushedMetalRoughness,
-    metalness: 0.92,
-    roughness: 0.34,
-    anisotropy: 0.65,
-    envMapIntensity: 0.68,
+    metalness: 0.84,
+    roughness: 0.32,
+    envMapIntensity: 0.45,
+  });
+
+  // Satin Dark-Titanium M-Sport exhaust tip finish (zero noisy brushed anisotropy streaks)
+  const exhaustTipMat = new THREE.MeshStandardMaterial({
+    color: 0x565d68,
+    metalness: 0.78,
+    roughness: 0.44,
+    envMapIntensity: 0.34,
   });
 
   const wheelSpokeMat = new THREE.MeshPhysicalMaterial({
@@ -3033,47 +3036,102 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     chassis.add(fin);
   }
 
-  // Double-walled chamfered brushed quad M-Sport exhaust tips + backfire flame cones
+  // Seamless double-walled rolled M-Sport quad exhaust tips (normal-welded LatheGeometry, zero Z-fighting!) + soft flame plumes
   const exhaustPositions: THREE.Object3D[] = [];
   const exhaustFlames: THREE.Mesh[] = [];
   const flameMat = new THREE.MeshBasicMaterial({
-    color: 0xffaa33,
+    vertexColors: true,
     transparent: true,
     opacity: 0,
     blending: THREE.AdditiveBlending,
     depthWrite: false,
+    side: THREE.FrontSide,
   });
-  const flameGeo = new THREE.ConeGeometry(0.044, 0.34, 8);
+
+  // Soft 20-segment tapered exhaust flame plume with smooth RGBA fade (no harsh 8-sided cone!)
+  const flameSegsR = 20;
+  const flameProfile = [
+    new THREE.Vector2(0.002, 0.0),
+    new THREE.Vector2(0.026, 0.04),
+    new THREE.Vector2(0.032, 0.10),
+    new THREE.Vector2(0.022, 0.19),
+    new THREE.Vector2(0.008, 0.27),
+    new THREE.Vector2(0.0, 0.32),
+  ];
+  const flameGeo = new THREE.LatheGeometry(flameProfile, flameSegsR);
   flameGeo.rotateX(-Math.PI / 2);
+  {
+    const fPos = flameGeo.getAttribute('position');
+    const fColors = new Float32Array(fPos.count * 4);
+    for (let i = 0; i < fPos.count; i++) {
+      const z = -fPos.getZ(i); // 0 at pipe exit -> 0.32 at plume tail
+      const t = clamp(z / 0.32, 0, 1);
+      const alpha = Math.sin(clamp(t * 1.15, 0, 1) * Math.PI * 0.5) * Math.pow(1 - t, 1.85);
+      fColors[i * 4] = 1.0;
+      fColors[i * 4 + 1] = lerp(0.76, 0.32, t);
+      fColors[i * 4 + 2] = lerp(0.32, 0.06, t);
+      fColors[i * 4 + 3] = alpha;
+    }
+    flameGeo.setAttribute('color', new THREE.BufferAttribute(fColors, 4));
+  }
+
+  // Seamless one-piece rolled-lip double-walled exhaust tip (Lathe axis Y -> rotated to -Z)
+  const tipSegsR = 40;
+  const tipProfile = [
+    new THREE.Vector2(0.045, -0.062), // inner rear start tucked cleanly inside diffuser
+    new THREE.Vector2(0.045, 0.068),  // outer cylindrical barrel
+    new THREE.Vector2(0.0445, 0.075), // smooth rolled outer chamfer start
+    new THREE.Vector2(0.0418, 0.079), // rounded tip apex
+    new THREE.Vector2(0.0385, 0.075), // inner rolled bevel return
+    new THREE.Vector2(0.0378, 0.018), // recessed inner wall
+  ];
+  const tipGeo = new THREE.LatheGeometry(tipProfile, tipSegsR);
+  tipGeo.rotateX(-Math.PI / 2);
+  tipGeo.computeVertexNormals();
+  // Weld radial seam normals (i = 0 vs i = tipSegsR) for spotless uniform specular wrap
+  {
+    const nAttr = tipGeo.getAttribute('normal');
+    const pStride = tipProfile.length;
+    const seamOff = tipSegsR * pStride;
+    for (let k = 0; k < pStride; k++) {
+      const nx = nAttr.getX(k) + nAttr.getX(seamOff + k);
+      const ny = nAttr.getY(k) + nAttr.getY(seamOff + k);
+      const nz = nAttr.getZ(k) + nAttr.getZ(seamOff + k);
+      const nLen = Math.hypot(nx, ny, nz) || 1;
+      nAttr.setXYZ(k, nx / nLen, ny / nLen, nz / nLen);
+      nAttr.setXYZ(seamOff + k, nx / nLen, ny / nLen, nz / nLen);
+    }
+    nAttr.needsUpdate = true;
+  }
+  preparePbrGeo(tipGeo, false);
+
+  const exhaustInnerSootMat = new THREE.MeshStandardMaterial({
+    color: 0x050608,
+    roughness: 0.95,
+    metalness: 0.0,
+    envMapIntensity: 0.05,
+  });
 
   for (const ex of [-0.54, -0.415, 0.415, 0.54]) {
     const exZ = fasciaSurfaceAt(false, ex, 0.245).z;
-    const pipe = new THREE.Mesh(new THREE.CylinderGeometry(0.045, 0.045, 0.14, 24, 1, true), exhaustChromeMat);
-    pipe.rotation.x = Math.PI / 2;
-    pipe.position.set(ex, 0.245, exZ - 0.008);
-    chassis.add(pipe);
 
-    const innerPipe = new THREE.Mesh(new THREE.CylinderGeometry(0.039, 0.039, 0.135, 20, 1, true), matteBlackMat);
-    innerPipe.rotation.x = Math.PI / 2;
-    innerPipe.position.set(ex, 0.245, exZ - 0.010);
-    chassis.add(innerPipe);
+    const tipMesh = new THREE.Mesh(tipGeo, exhaustTipMat);
+    tipMesh.position.set(ex, 0.245, exZ - 0.008);
+    chassis.add(tipMesh);
 
-    const lip = new THREE.Mesh(new THREE.TorusGeometry(0.042, 0.006, 10, 24), exhaustChromeMat);
-    lip.position.set(ex, 0.245, exZ - 0.078);
-    chassis.add(lip);
-
-    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.039, 18), new THREE.MeshBasicMaterial({ color: 0x050608 }));
+    const hole = new THREE.Mesh(new THREE.CircleGeometry(0.038, 28), exhaustInnerSootMat);
     hole.rotation.y = Math.PI;
-    hole.position.set(ex, 0.245, exZ - 0.030);
+    hole.position.set(ex, 0.245, exZ - 0.032);
     chassis.add(hole);
 
     const anchor = new THREE.Object3D();
-    anchor.position.set(ex, 0.245, exZ - 0.084);
+    anchor.position.set(ex, 0.245, exZ - 0.088);
     chassis.add(anchor);
     exhaustPositions.push(anchor);
 
     const flame = new THREE.Mesh(flameGeo, flameMat);
-    flame.position.set(ex, 0.245, exZ - 0.24);
+    flame.position.set(ex, 0.245, exZ - 0.064);
+    flame.visible = false;
     chassis.add(flame);
     exhaustFlames.push(flame);
   }
@@ -3319,10 +3377,13 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
       rr.brakeDiscMat.emissiveIntensity = intensity * 0.7;
     },
     setExhaustFlame: (intensity: number) => {
-      flameMat.opacity = intensity;
-      const scale = 0.6 + intensity * 1.1;
+      const clamped = clamp(intensity, 0, 1);
+      flameMat.opacity = clamped * 0.62;
+      const show = clamped > 0.02;
+      const scale = 0.55 + clamped * 0.95;
       for (const f of exhaustFlames) {
-        f.scale.set(0.8 + intensity * 0.4, 0.8 + intensity * 0.4, scale);
+        f.visible = show;
+        f.scale.set(0.82 + clamped * 0.28, 0.82 + clamped * 0.28, scale);
       }
     },
     setWetness: (wet: number) => {
