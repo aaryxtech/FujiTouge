@@ -570,15 +570,15 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     metalnessMap: textures.paintMetalnessMap,
     aoMap: textures.paintAoMap,
     aoMapIntensity: 0.52,
-    metalness: 0.92,
+    metalness: 0.88,
     roughness: 0.88, // Multiplied by paintRoughnessMap (~0.18 -> ~0.16 effective)
     clearcoat: 1.0,
-    clearcoatRoughness: 0.024,
-    iridescence: 0.24,
+    clearcoatRoughness: 0.032,
+    iridescence: 0.16,
     iridescenceIOR: 1.32,
     iridescenceThicknessMinimum: 120,
     iridescenceThicknessMaximum: 320,
-    envMapIntensity: 1.72,
+    envMapIntensity: 1.48,
   });
 
   // === High-Res 2×2 Twill Carbon Fiber PBR ===
@@ -589,14 +589,14 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     normalScale: new THREE.Vector2(0.65, 0.65),
     roughnessMap: textures.carbonRoughnessMap,
     aoMap: textures.carbonAoMap,
-    aoMapIntensity: 0.65,
+    aoMapIntensity: 0.68,
     bumpMap: textures.carbonBumpMap,
     bumpScale: 0.003,
-    metalness: 0.36,
+    metalness: 0.34,
     roughness: 0.72,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.028,
-    envMapIntensity: 1.32,
+    clearcoatRoughness: 0.032,
+    envMapIntensity: 1.18,
   });
 
   const matteBlackMat = new THREE.MeshStandardMaterial({
@@ -617,11 +617,11 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   const glossBlackMat = new THREE.MeshPhysicalMaterial({
     color: 0x090b0f,
-    roughness: 0.08,
-    metalness: 0.84,
+    roughness: 0.09,
+    metalness: 0.82,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.026,
-    envMapIntensity: 1.55,
+    clearcoatRoughness: 0.028,
+    envMapIntensity: 1.32,
   });
 
   const seamMat = new THREE.MeshStandardMaterial({
@@ -631,15 +631,15 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   });
 
   const glassMaterial = new THREE.MeshPhysicalMaterial({
-    color: 0x0e1920,
-    metalness: 0.10,
-    roughness: 0.025,
+    color: 0x0d171e,
+    metalness: 0.08,
+    roughness: 0.028,
     ior: 1.52,
     clearcoat: 1.0,
-    clearcoatRoughness: 0.015,
+    clearcoatRoughness: 0.018,
     transparent: true,
-    opacity: 0.46,
-    envMapIntensity: 1.95,
+    opacity: 0.42,
+    envMapIntensity: 1.72,
     depthWrite: false,
     side: THREE.DoubleSide,
   });
@@ -653,7 +653,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     metalness: 0.96,
     roughness: 0.55,
     anisotropy: 0.65,
-    envMapIntensity: 1.45,
+    envMapIntensity: 1.38,
   });
 
   // Shared forged wheel materials (zero duplicate materials across 4 wheels!)
@@ -663,38 +663,38 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     normalScale: new THREE.Vector2(0.18, 0.18),
     roughnessMap: textures.brushedMetalRoughness,
     roughness: 0.52,
-    metalness: 0.95,
+    metalness: 0.94,
     clearcoat: 0.4,
-    clearcoatRoughness: 0.18,
-    envMapIntensity: 1.35,
+    clearcoatRoughness: 0.20,
+    envMapIntensity: 1.25,
   });
   const wheelSheenMat = new THREE.MeshPhysicalMaterial({
-    color: 0x9aa4b2,
+    color: 0x929ca9,
     map: textures.brushedMetalMap,
     normalMap: textures.brushedMetalNormal,
     normalScale: new THREE.Vector2(0.22, 0.22),
-    roughness: 0.18,
-    metalness: 0.96,
+    roughness: 0.20,
+    metalness: 0.95,
     anisotropy: 0.7,
-    envMapIntensity: 1.5,
+    envMapIntensity: 1.38,
   });
-  const lugMat = new THREE.MeshStandardMaterial({ color: 0xc8d0dc, roughness: 0.22, metalness: 0.96 });
+  const lugMat = new THREE.MeshStandardMaterial({ color: 0xc2cad6, roughness: 0.24, metalness: 0.95 });
   const tireTreadMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xd4d8de,
     map: textures.tireTreadMap,
     normalMap: textures.tireTreadNormal,
     normalScale: new THREE.Vector2(1.4, 1.4),
     roughnessMap: textures.tireTreadRoughness,
-    roughness: 0.92,
-    metalness: 0.04,
+    roughness: 0.95,
+    metalness: 0.03,
   });
   const tireSidewallMat = new THREE.MeshStandardMaterial({
-    color: 0xffffff,
+    color: 0xd0d4da,
     map: textures.tireSidewallMap,
     normalMap: textures.tireSidewallNormal,
     normalScale: new THREE.Vector2(1.15, 1.15),
-    roughness: 0.80,
-    metalness: 0.04,
+    roughness: 0.88,
+    metalness: 0.03,
   });
   const caliperMat = new THREE.MeshPhysicalMaterial({
     color: 0xdca428,
@@ -1826,27 +1826,46 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   root.add(rr.steerPivot);
 
   // Soft Grounded Contact Shadow directly beneath tires & rocker skirts
-  const shadowGeo = new THREE.PlaneGeometry(2.65, 5.58);
+  const shadowGeo = new THREE.PlaneGeometry(2.62, 5.48);
   shadowGeo.rotateX(-Math.PI / 2);
   const contactShadowMesh = new THREE.Mesh(
     shadowGeo,
     new THREE.MeshBasicMaterial({
       map: textures.contactShadow,
       transparent: true,
-      opacity: 0.76,
+      opacity: 0.84,
       depthWrite: false,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -2,
     }),
   );
-  contactShadowMesh.position.set(0, 0.025, 0);
+  contactShadowMesh.position.set(0, 0.014, 0);
   root.add(contactShadowMesh);
+
+  // Localized per-wheel contact AO ovals hugging each tire contact patch on asphalt
+  const tireAoGeo = new THREE.PlaneGeometry(0.46, 0.74);
+  tireAoGeo.rotateX(-Math.PI / 2);
+  const tireAoMat = new THREE.MeshBasicMaterial({
+    map: textures.contactShadow,
+    transparent: true,
+    opacity: 0.78,
+    depthWrite: false,
+    polygonOffset: true,
+    polygonOffsetFactor: -3,
+  });
+  const tireAoDiscs: THREE.Object3D[] = [];
+  for (const w of [fl, fr, rl, rr]) {
+    const aoDisc = new THREE.Mesh(tireAoGeo, tireAoMat);
+    aoDisc.position.set(0, -WHEEL_RADIUS + 0.008, 0);
+    w.steerPivot.add(aoDisc);
+    tireAoDiscs.push(aoDisc);
+  }
 
   // === 13. Zero-Visual-Change Static Draw-Call Batching ===
   // Merges static meshes sharing the exact same (material, castShadow, receiveShadow) inside each
   // rigid pivot container, slashing ~448 draw calls down to ~60 across main pass, shadow pass,
   // CubeCamera reflections, and lake Reflector while keeping all animated pivots & materials live.
-  const excludedSet = new Set<THREE.Object3D>([steeringWheel, ...exhaustFlames]);
+  const excludedSet = new Set<THREE.Object3D>([steeringWheel, ...exhaustFlames, ...tireAoDiscs]);
   const isExcludedOrDescendant = (obj: THREE.Object3D): boolean => {
     let cur: THREE.Object3D | null = obj;
     while (cur) {
@@ -2047,10 +2066,10 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     setWetness: (wet: number) => {
       const w = clamp(wet, 0, 1);
       for (const m of paintMaterials) {
-        m.clearcoatRoughness = 0.024 - w * 0.014;
-        m.envMapIntensity = 1.72 + w * 0.45;
+        m.clearcoatRoughness = 0.032 - w * 0.016;
+        m.envMapIntensity = 1.48 + w * 0.42;
       }
-      carbonMaterial.clearcoatRoughness = 0.028 - w * 0.014;
+      carbonMaterial.clearcoatRoughness = 0.032 - w * 0.014;
     },
   };
 }

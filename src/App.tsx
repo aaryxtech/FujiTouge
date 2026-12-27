@@ -1,6 +1,7 @@
 import { useCallback, useEffect, useRef, useState } from 'react';
 import type { FujiGameEngine } from './game/engine';
 import { GameHud } from './components/GameHud';
+import { SplashScreen } from './components/SplashScreen';
 import { GameConfig, GamePhase, HudSnapshot, MinimapPoint } from './game/types';
 
 const INITIAL_HUD: HudSnapshot = {
@@ -57,10 +58,17 @@ export default function App() {
   const [trackLengthM, setTrackLengthM] = useState<number>(2000);
   const [isFullscreen, setIsFullscreen] = useState(false);
 
+  const [loadPercent, setLoadPercent] = useState(1);
+  const [loadStage, setLoadStage] = useState('Starting engine');
+  const [splashDone, setSplashDone] = useState(false);
+
   useEffect(() => {
     const mount = canvasMountRef.current;
     if (!mount) return;
     let cancelled = false;
+
+    setLoadPercent(2);
+    setLoadStage('Loading 3D renderer');
 
     import('./game/engine').then(({ FujiGameEngine }) => {
       if (cancelled) return;
@@ -72,6 +80,11 @@ export default function App() {
           setMinimapPoints(points);
           setTrackLengthM(lengthM);
         },
+        onLoadProgress: (percent, stage) => {
+          if (cancelled) return;
+          setLoadPercent(percent);
+          setLoadStage(stage);
+        },
       });
       engineRef.current = engine;
     });
@@ -82,6 +95,8 @@ export default function App() {
       engineRef.current = null;
     };
   }, []);
+
+  const handleSplashComplete = useCallback(() => setSplashDone(true), []);
 
   const handleUpdateConfig = useCallback((partial: Partial<GameConfig>) => {
     setConfig((prev) => {
@@ -144,25 +159,47 @@ export default function App() {
 
   return (
     <div ref={rootRef} className="relative w-full h-full overflow-hidden bg-[#090b10]">
-      {/* Isolated WebGL canvas container — React HUD updates never re-mount or interrupt 60fps loop */}
-      <div ref={canvasMountRef} className="absolute inset-0 w-full h-full" />
-
-      <GameHud
-        phase={phase}
-        hud={hud}
-        config={config}
-        minimapPoints={minimapPoints}
-        trackLengthM={trackLengthM}
-        isFullscreen={isFullscreen}
-        onToggleFullscreen={handleToggleFullscreen}
-        onStart={handleStart}
-        onResume={handleResume}
-        onPause={handlePause}
-        onRestart={handleRestart}
-        onResetTrack={handleResetTrack}
-        onUpdateConfig={handleUpdateConfig}
-        onTouchInput={handleTouchInput}
+      {/* Isolated WebGL canvas container loads live behind the 1-100% splash screen */}
+      <div
+        ref={canvasMountRef}
+        className={`absolute inset-0 w-full h-full transition-opacity duration-500 ${
+          loadPercent >= 100 ? 'opacity-100' : 'opacity-0'
+        }`}
       />
+
+      {/* Home screen with DRIVE button appears strictly after loading hits 100% */}
+      {loadPercent >= 100 && (
+        <div
+          className={`transition-opacity duration-500 ${
+            splashDone ? 'opacity-100' : 'opacity-0 pointer-events-none'
+          }`}
+        >
+          <GameHud
+            phase={phase}
+            hud={hud}
+            config={config}
+            minimapPoints={minimapPoints}
+            trackLengthM={trackLengthM}
+            isFullscreen={isFullscreen}
+            onToggleFullscreen={handleToggleFullscreen}
+            onStart={handleStart}
+            onResume={handleResume}
+            onPause={handlePause}
+            onRestart={handleRestart}
+            onResetTrack={handleResetTrack}
+            onUpdateConfig={handleUpdateConfig}
+            onTouchInput={handleTouchInput}
+          />
+        </div>
+      )}
+
+      {!splashDone && (
+        <SplashScreen
+          targetPercent={loadPercent}
+          stageLabel={loadStage}
+          onComplete={handleSplashComplete}
+        />
+      )}
     </div>
   );
 }

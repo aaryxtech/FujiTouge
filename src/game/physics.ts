@@ -52,6 +52,8 @@ export class CarPhysics {
   private suspPitchVel = 0;
   private suspRollVel = 0;
   private suspHeaveVel = 0;
+  // Exact per-wheel vertical suspension offsets keeping all 4 tires locked to road/curb/bank surface
+  public wheelGroundOffsets = { fl: 0, fr: 0, rl: 0, rr: 0 };
 
   // Wheel animation
   public steerAngle = 0;
@@ -154,8 +156,7 @@ export class CarPhysics {
     if (!keepBestLap) {
       this.lastLapMs = null;
     }
-    this.pitch = Math.atan2(-start.ty, Math.hypot(start.tx, start.tz));
-    this.roll = start.bank;
+    this.alignToRoadSurface(true, 0);
   }
 
   public resetToNearestRoad() {
@@ -169,6 +170,103 @@ export class CarPhysics {
     this.driftAngleRad = 0;
     this.gear = 1;
     this.rpm = this.idleRpm;
+    this.suspPitch = 0;
+    this.suspRoll = 0;
+    this.suspHeave = 0;
+    this.suspPitchVel = 0;
+    this.suspRollVel = 0;
+    this.suspHeaveVel = 0;
+    this.alignToRoadSurface(true, 0);
+  }
+
+  // Exact 4-wheel road/curb/bank contact alignment matching carModel wheel pivots 1:1
+  private alignToRoadSurface(instant: boolean, dt: number) {
+    const sinH = Math.sin(this.heading);
+    const cosH = Math.cos(this.heading);
+    // Exact local wheel coordinates matching carModel.ts (FL=+X,+Z, FR=-X,+Z, RL=+X,-Z, RR=-X,-Z)
+    const wheelLocal = [
+      { key: 'fl' as const, lx: 0.828, lz: 1.43 },
+      { key: 'fr' as const, lx: -0.828, lz: 1.43 },
+      { key: 'rl' as const, lx: 0.855, lz: -1.43 },
+      { key: 'rr' as const, lx: -0.855, lz: -1.43 },
+    ];
+
+    const yW = [0, 0, 0, 0];
+    let onAnyCurb = false;
+    for (let i = 0; i < 4; i++) {
+      const wl = wheelLocal[i];
+      // World XZ footprint for wheel center using heading (horizontal projection)
+      const wx = this.position.x + wl.lx * cosH + wl.lz * sinH;
+      const wz = this.position.z - wl.lx * sinH + wl.lz * cosH;
+      const sample = this.world.sampleRoadSurface(wx, wz, this.trackS);
+      yW[i] = sample.y;
+      if (sample.onCurb) onAnyCurb = true;
+    }
+
+    const frontY = (yW[0] + yW[1]) * 0.5;
+    const rearY = (yW[2] + yW[3]) * 0.5;
+    const leftY = (yW[0] + yW[2]) * 0.5;
+    const rightY = (yW[1] + yW[3]) * 0.5;
+    const meanY = (yW[0] + yW[1] + yW[2] + yW[3]) * 0.25;
+
+    // Three.js Euler('YXZ'):
+    //   +pitch tilts +Z (nose) DOWN => pitch = atan2(rearY - frontY, wheelbase)
+    //   +roll  lifts +X (left) UP   => roll  = atan2(leftY - rightY, trackWidth)
+    const wheelBase = 2.86;
+    const avgTrackW = 1.683;
+    const targetPitch = Math.atan2(rearY - frontY, wheelBase);
+    const targetRoll = Math.atan2(leftY - rightY, avgTrackW);
+
+    if (instant) {
+      this.pitch = targetPitch;
+      this.roll = targetRoll;
+      this.position.y = meanY;
+    } else {
+      this.pitch = THREE.MathUtils.damp(this.pitch, targetPitch, 22, dt);
+      this.roll = THREE.MathUtils.damp(this.roll, targetRoll, 22, dt);
+      // Never lag downward into the road! Follow slopes tightly upward & downward
+      const dampedY = THREE.MathUtils.damp(this.position.y, meanY, 36, dt);
+      this.position.y = Math.max(dampedY, meanY - 0.004);
+    }
+
+    // Solve exact residual per-wheel vertical offset along car-up axis using exact Euler('YXZ') math
+    const cosP = Math.cos(this.pitch);
+    const sinP = Math.sin(this.pitch);
+    const cosR = Math.cos(this.roll);
+    const sinR = Math.sin(this.roll);
+    const upYScale = Math.max(0.85, cosP * cosR);
+
+    let maxExcess = 0;
+    const rawOffsets = [0, 0, 0, 0];
+    for (let i = 0; i < 4; i++) {
+      const wl = wheelLocal[i];
+      // Exact vertical offset of (wl.lx, 0, wl.lz) under Rx(pitch) * Rz(roll)
+      const y1 = wl.lx * sinR;
+      const y2 = y1 * cosP - wl.lz * sinP;
+      const planeY = this.position.y + y2;
+      const off = (yW[i] - planeY) / upYScale;
+      rawOffsets[i] = off;
+      if (off > maxExcess) maxExcess = off;
+    }
+
+    // If any concave dip/curb exceeds max upward suspension travel, lift root immediately so ZERO tire penetration occurs
+    const maxTravelUp = 0.055;
+    if (maxExcess > maxTravelUp) {
+      const lift = (maxExcess - maxTravelUp) * upYScale;
+      this.position.y += lift;
+      for (let i = 0; i < 4; i++) {
+        rawOffsets[i] -= lift / upYScale;
+      }
+    }
+
+    this.wheelGroundOffsets.fl = THREE.MathUtils.clamp(rawOffsets[0], -0.05, 0.055);
+    this.wheelGroundOffsets.fr = THREE.MathUtils.clamp(rawOffsets[1], -0.05, 0.055);
+    this.wheelGroundOffsets.rl = THREE.MathUtils.clamp(rawOffsets[2], -0.05, 0.055);
+    this.wheelGroundOffsets.rr = THREE.MathUtils.clamp(rawOffsets[3], -0.05, 0.055);
+
+    if (onAnyCurb && this.surface === 'asphalt') {
+      this.surface = 'curb';
+    }
   }
 
   private getEngineTorqueNm(rpm: number): number {
@@ -510,18 +608,8 @@ export class CarPhysics {
       }
     }
 
-    // Road elevation & banking height
-    const bankY = Math.sin(s.bank) * Math.max(-hw, Math.min(hw, lat));
-    const targetY = s.y + 0.08 + bankY;
-    this.position.y = THREE.MathUtils.damp(this.position.y, targetY, 24, dt);
-
-    // Compute road pitch & bank relative to car heading
-    const dotForward = fX * s.tx + fZ * s.tz;
-    const dotRight = fX * s.rx + fZ * s.rz;
-    const targetRoadPitch = Math.atan2(-s.ty, Math.hypot(s.tx, s.tz)) * dotForward;
-    const targetRoadRoll = s.bank * dotForward - Math.atan2(-s.ty, Math.hypot(s.tx, s.tz)) * dotRight * 0.5;
-    this.pitch = THREE.MathUtils.damp(this.pitch, targetRoadPitch, 14, dt);
-    this.roll = THREE.MathUtils.damp(this.roll, targetRoadRoll, 14, dt);
+    // Exact 4-wheel road/curb/bank elevation, pitch, roll & per-wheel suspension lock
+    this.alignToRoadSurface(false, dt);
 
     // === Dynamic Suspension Spring-Damper (Squat, Dive, Body Roll, Curb Rumble) ===
     const targetSuspPitch = THREE.MathUtils.clamp(-accelLong * 0.0042, -0.055, 0.045);

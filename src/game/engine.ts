@@ -34,12 +34,19 @@ export interface EngineCallbacks {
   onPhaseChange: (phase: GamePhase) => void;
   onConfigChange: (config: Partial<GameConfig>) => void;
   onWorldReady: (minimapPoints: MinimapPoint[], trackLengthM: number) => void;
+  onLoadProgress?: (percent: number, stage: string) => void;
 }
+
+const nextTick = () =>
+  new Promise<void>((resolve) => {
+    window.setTimeout(resolve, 16);
+  });
 
 export class FujiGameEngine {
   private container: HTMLElement;
   private callbacks: EngineCallbacks;
   private isSoftwareGl: boolean;
+  private isMobileEnv: boolean;
 
   private renderer: THREE.WebGLRenderer;
   private scene: THREE.Scene;
@@ -47,18 +54,22 @@ export class FujiGameEngine {
   private composer: EffectComposer | null = null;
   private bloomPass: UnrealBloomPass | null = null;
 
-  private textures: ProceduralTextureSet;
-  private world: WorldHandle;
-  private carModel: CarModelHandle;
-  private physics: CarPhysics;
-  private audio: CarAudioEngine;
-  private particles: ParticleSystem;
-  private env: DynamicEnvironment;
+  private textures!: ProceduralTextureSet;
+  private world!: WorldHandle;
+  private carModel!: CarModelHandle;
+  private physics!: CarPhysics;
+  private audio!: CarAudioEngine;
+  private particles!: ParticleSystem;
+  private env!: DynamicEnvironment;
 
   // Dynamic CubeCamera for crisp real-time reflections of Mount Fuji & sky onto M4 clearcoat!
   private cubeRenderTarget: THREE.WebGLCubeRenderTarget | null = null;
   private cubeCamera: THREE.CubeCamera | null = null;
-  private cubeUpdateTimer = 0;
+  private lastProbeTimeOfDay = -1;
+  private lastProbeWeather = '';
+  private ready = false;
+  private _camDir = new THREE.Vector3();
+  private _toLake = new THREE.Vector3();
 
   private phase: GamePhase = 'title';
   private config: GameConfig = {
@@ -111,16 +122,20 @@ export class FujiGameEngine {
     this.container = container;
     this.callbacks = callbacks;
     this.isSoftwareGl = detectSoftwareWebGL();
+    this.isMobileEnv =
+      /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) ||
+      Math.min(window.innerWidth, window.innerHeight) < 640;
 
-    // 1. Modern WebGL2 Renderer with Software-GL Guard
+    // 1. Lightweight WebGL2 Renderer created immediately (DPR capped for silky 60fps!)
     this.renderer = new THREE.WebGLRenderer({
       antialias: !this.isSoftwareGl,
       powerPreference: 'high-performance',
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.03;
-    this.renderer.setPixelRatio(this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio, 2));
+    this.renderer.toneMappingExposure = 0.96;
+    const maxDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 1.25 : 1.5;
+    this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -133,41 +148,72 @@ export class FujiGameEngine {
     this.scene = new THREE.Scene();
     this.camera = new THREE.PerspectiveCamera(58, width / height, 0.15, 5400);
 
-    // 3. Mandatory Studio Environment Reflection Baseline (RoomEnvironment)
+    this.callbacks.onLoadProgress?.(6, 'Initializing 3D engine');
+    void this.initAsync(width, height);
+  }
+
+  private async initAsync(width: number, height: number) {
+    await nextTick();
+    if (this.disposed) return;
+
+    // Step 1: Studio Environment Reflection Baseline
     const pmrem = new THREE.PMREMGenerator(this.renderer);
     this.scene.environment = pmrem.fromScene(new RoomEnvironment(), 0.04).texture;
     pmrem.dispose();
+    this.callbacks.onLoadProgress?.(14, 'Generating automotive & world textures');
+    await nextTick();
+    if (this.disposed) return;
 
-    // 4. GPU-Adaptive Procedural Textures (4K metallic paint flake on desktop GPUs, optimized on mobile/software GL)
-    const isMobile = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(window.innerWidth, window.innerHeight) < 640;
+    // Step 2: Fast Adaptive Procedural Textures
     const maxTextureSize = this.renderer.capabilities.maxTextureSize || 4096;
     this.textures = createProceduralTextures(this.renderer.capabilities.getMaxAnisotropy(), {
       isSoftwareGl: this.isSoftwareGl,
-      isMobile,
+      isMobile: this.isMobileEnv,
       maxTextureSize,
     });
+    this.callbacks.onLoadProgress?.(34, 'Sculpting Mount Fuji & 2.0 km circuit');
+    await nextTick();
+    if (this.disposed) return;
+
+    // Step 3: Sky, Lighting & Mount Fuji Terrain + Road
     this.env = new DynamicEnvironment(this.scene, this.isSoftwareGl);
     this.world = buildFujiWorld(this.textures, this.isSoftwareGl);
     this.scene.add(this.world.group);
+    this.callbacks.onLoadProgress?.(50, 'Assembling BMW M4 Competition');
+    await nextTick();
+    if (this.disposed) return;
 
+    // Step 4: Car Model, Physics, Audio & Particles
     this.carModel = createBMWM4Model(this.textures);
     this.scene.add(this.carModel.root);
-
     this.physics = new CarPhysics(this.world);
     this.audio = new CarAudioEngine();
     this.particles = new ParticleSystem(this.textures);
     this.scene.add(this.particles.group);
 
-    // 5. GPU Post-Processing (Subtle Natural High-Threshold Bloom — zero washed-out snow or glow!)
+    // Step 5: Build all scenery (island, village, Torii, forests, rocks, signs, Fuji detail) before 100%
+    const tasks = this.world.getProgressiveTasks();
+    for (let i = 0; i < tasks.length; i++) {
+      const pct = Math.round(54 + ((i + 1) / tasks.length) * 32);
+      this.callbacks.onLoadProgress?.(pct, tasks[i].label);
+      await nextTick();
+      if (this.disposed) return;
+      tasks[i].run();
+    }
+
+    // Step 6: Post-processing & single clean reflection probe bake (zero runtime stutter!)
+    this.callbacks.onLoadProgress?.(90, 'Baking reflections & lighting');
+    await nextTick();
+    if (this.disposed) return;
+
     if (!this.isSoftwareGl) {
       this.composer = new EffectComposer(this.renderer);
       this.composer.addPass(new RenderPass(this.scene, this.camera));
-      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.12, 0.36, 1.24);
+      this.bloomPass = new UnrealBloomPass(new THREE.Vector2(width, height), 0.075, 0.28, 1.42);
       this.composer.addPass(this.bloomPass);
       this.composer.addPass(new OutputPass());
 
-      // Crisp dynamic CubeCamera (512×512 desktop / 256×256 mobile) for realistic Fuji/sky clearcoat reflections
-      const cubeRes = isMobile ? 256 : 512;
+      const cubeRes = this.isMobileEnv ? 128 : 256;
       this.cubeRenderTarget = new THREE.WebGLCubeRenderTarget(cubeRes, {
         generateMipmaps: true,
         minFilter: THREE.LinearMipmapLinearFilter,
@@ -177,41 +223,38 @@ export class FujiGameEngine {
       this.scene.add(this.cubeCamera);
     }
 
-    // Sync initial car transform & environment
     this.syncCarTransform();
     this.env.update(0.016, 0, this.config.timeMode, this.config.weatherMode, this.physics.position, () => {});
     this.positionCameraInstant();
 
-    // Pre-compile Stage-1 shaders and render Frame 1 immediately (CubeCamera deferred so Frame 1 never stalls!)
     if (!this.isSoftwareGl) {
       this.renderer.compile(this.scene, this.camera);
+      this.updateDynamicReflectionProbe();
     }
 
-    // Notify React UI of track minimap geometry
+    this.callbacks.onLoadProgress?.(96, 'Rendering home screen');
+    await nextTick();
+    if (this.disposed) return;
+
+    // Render first complete frame behind splash so reveal is 100% instant & glitch-free!
+    if (this.composer) {
+      this.composer.render();
+    } else {
+      this.renderer.render(this.scene, this.camera);
+    }
+
     this.callbacks.onWorldReady(this.world.minimapPoints, Math.round(this.world.trackLength));
     this.emitHud();
-
-    // Listeners & start loop immediately (instant first render!)
     this.attachEvents();
+    this.ready = true;
     this.lastTime = performance.now();
     this.tick();
 
-    // Load distant forests, village, signs & full 2048×1024 Mount Fuji texture progressively in background
-    this.world.startProgressiveLoading(() => {
-      if (this.disposed || this.isSoftwareGl) return;
-      this.renderer.compile(this.scene, this.camera);
-      this.updateDynamicReflectionProbe();
-    });
-    if (!this.isSoftwareGl) {
-      // Quick initial Fuji/sky reflection pass right after Frame 1 paints
-      window.setTimeout(() => {
-        if (!this.disposed) this.updateDynamicReflectionProbe();
-      }, 40);
-    }
+    this.callbacks.onLoadProgress?.(100, 'Ready');
   }
 
   private updateDynamicReflectionProbe() {
-    if (!this.cubeCamera || !this.cubeRenderTarget) return;
+    if (!this.cubeCamera || !this.cubeRenderTarget || !this.carModel || !this.world) return;
     const reflector = this.world.reflectorObject;
     const prevReflVis = reflector ? reflector.visible : false;
     this.carModel.root.visible = false;
@@ -225,6 +268,8 @@ export class FujiGameEngine {
     }
     this.carModel.glassMaterial.envMap = this.cubeRenderTarget.texture;
     this.carModel.carbonMaterial.envMap = this.cubeRenderTarget.texture;
+    this.lastProbeTimeOfDay = this.env.state.timeOfDay;
+    this.lastProbeWeather = this.env.state.activeWeather;
   }
 
   private attachEvents() {
@@ -273,6 +318,7 @@ export class FujiGameEngine {
     this.audio.unlock();
 
     if (this.phase === 'title') {
+      if (!this.ready) return;
       if (code === 'Enter' || code === 'Space') {
         this.startGame();
       }
@@ -372,6 +418,7 @@ export class FujiGameEngine {
   };
 
   public startGame() {
+    if (!this.ready) return;
     this.audio.unlock();
     this.setPhase('playing');
   }
@@ -449,8 +496,13 @@ export class FujiGameEngine {
     // Steering wheel rotation (driver cabin visual)
     this.carModel.steeringWheel.rotation.z = p.steerAngle * 3.8;
 
-    // Wheel steering & rolling spin
+    // Wheel steering, rolling spin & exact per-wheel ground contact suspension travel
     const { fl, fr, rl, rr } = this.carModel.wheels;
+    const wR = this.carModel.wheelRadius;
+    fl.steerPivot.position.y = wR + p.wheelGroundOffsets.fl;
+    fr.steerPivot.position.y = wR + p.wheelGroundOffsets.fr;
+    rl.steerPivot.position.y = wR + p.wheelGroundOffsets.rl;
+    rr.steerPivot.position.y = wR + p.wheelGroundOffsets.rr;
     fl.steerPivot.rotation.y = p.steerAngle;
     fr.steerPivot.rotation.y = p.steerAngle;
     fl.spinGroup.rotation.x = p.wheelSpin;
@@ -726,17 +778,25 @@ export class FujiGameEngine {
       this.syncCarTransform();
       this.particles.update(dt, this.elapsed, this.physics.position, this.env.state.activeWeather);
 
-      // Refresh real-time environment reflections periodically on GPU (keeps clearcoat paint alive!)
+      // Re-bake reflection probe only when sky/weather changes significantly (zero periodic driving lag!)
       if (this.cubeCamera) {
-        this.cubeUpdateTimer += dt;
-        if (this.cubeUpdateTimer > 1.8) {
-          this.cubeUpdateTimer = 0;
+        const todDiff = Math.abs(this.env.state.timeOfDay - this.lastProbeTimeOfDay);
+        if (this.lastProbeWeather !== this.env.state.activeWeather || todDiff > 0.08) {
           this.updateDynamicReflectionProbe();
         }
       }
     }
 
     this.updateCamera(dt);
+
+    // Frustum-cull Lake Kawaguchiko Reflector when camera faces away (doubles FPS on south section!)
+    if (this.world.reflectorObject) {
+      this.camera.getWorldDirection(this._camDir);
+      this._toLake.copy(this.world.lakeCenter).sub(this.camera.position);
+      const dist = this._toLake.length();
+      if (dist > 1e-3) this._toLake.divideScalar(dist);
+      this.world.reflectorObject.visible = this._camDir.dot(this._toLake) > -0.18 || dist < 420;
+    }
 
     // Emit HUD snapshot ~20Hz to keep React crisp and overhead near zero
     this.hudEmitTimer += dt;
@@ -773,11 +833,11 @@ export class FujiGameEngine {
     window.removeEventListener('pointerup', this.handlePointerUp);
     canvas.removeEventListener('wheel', this.handleWheel);
 
-    this.audio.dispose();
-    this.particles.dispose();
-    this.env.dispose();
-    this.world.dispose();
-    this.textures.disposeAll();
+    this.audio?.dispose();
+    this.particles?.dispose();
+    this.env?.dispose();
+    this.world?.dispose();
+    this.textures?.disposeAll();
     this.cubeRenderTarget?.dispose();
     this.composer?.dispose();
     this.renderer.dispose();

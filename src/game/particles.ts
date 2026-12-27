@@ -217,9 +217,11 @@ export class ParticleSystem {
     const isWet = weather === 'rain' || weather === 'storm';
     this.smokeMat.color.setHex(isWet ? 0xd2e4f5 : 0xeef1f6);
     this.smokeMat.opacity = isWet ? 0.34 : 0.44;
+    let smokeDirty = false;
     for (let i = 0; i < this.SMOKE_MAX; i++) {
       const p = this.smokePool[i];
       if (!p.alive) continue;
+      smokeDirty = true;
       p.age += dt;
       if (p.age >= p.maxAge) {
         p.alive = false;
@@ -235,12 +237,16 @@ export class ParticleSystem {
       this.smokePositions[i * 3 + 1] = p.y;
       this.smokePositions[i * 3 + 2] = p.z;
     }
-    (this.smokeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    if (smokeDirty) {
+      (this.smokeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
 
     // Update Sparks
+    let sparkDirty = false;
     for (let i = 0; i < this.SPARK_MAX; i++) {
       const p = this.sparkPool[i];
       if (!p.alive) continue;
+      sparkDirty = true;
       p.age += dt;
       if (p.age >= p.maxAge) {
         p.alive = false;
@@ -255,7 +261,9 @@ export class ParticleSystem {
       this.sparkPositions[i * 3 + 1] = p.y;
       this.sparkPositions[i * 3 + 2] = p.z;
     }
-    (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    if (sparkDirty) {
+      (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
 
     // Weather wrap helper (infinite local box centered on focusPos)
     const showRain = weather === 'rain' || weather === 'storm';

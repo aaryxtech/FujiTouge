@@ -18,6 +18,7 @@ export interface WorldHandle {
   lanternGlowMat: THREE.MeshStandardMaterial;
   lampLights: THREE.PointLight[];
   reflectorObject: THREE.Object3D | null;
+  lakeCenter: THREE.Vector3;
   sampleTrackAtDistance: (s: number) => TrackSample;
   findClosestTrackPoint: (x: number, z: number, hintS?: number) => {
     sample: TrackSample;
@@ -25,9 +26,17 @@ export interface WorldHandle {
     distanceSq: number;
   };
   terrainHeightAt: (x: number, z: number) => number;
+  sampleRoadSurface: (x: number, z: number, hintS?: number) => {
+    y: number;
+    sample: TrackSample;
+    lateralOffset: number;
+    onCurb: boolean;
+    onShoulder: boolean;
+  };
   setRoadWetness: (wet: number) => void;
   setNightFactor: (night: number) => void;
   updateAtmosphere: (elapsed: number, fogColor: THREE.Color, nightFactor: number) => void;
+  getProgressiveTasks: () => { label: string; run: () => void }[];
   startProgressiveLoading: (onComplete?: () => void) => void;
   dispose: () => void;
 }
@@ -309,6 +318,42 @@ export function buildFujiWorld(
   const halfRoadWidth = roadWidth * 0.5;
   const shoulderW = 2.6;
 
+  // Exact road + curb + shoulder surface sampler matching rendered ribbon geometry 1:1
+  const sampleRoadSurface = (x: number, z: number, hintS?: number) => {
+    const closest = findClosestTrackPoint(x, z, hintS);
+    const s = closest.sample;
+    const lat = closest.lateralOffset;
+    const absLat = Math.abs(lat);
+    const bankSlope = Math.sin(s.bank);
+    const clampedRoadLat = Math.max(-halfRoadWidth, Math.min(halfRoadWidth, lat));
+
+    let y = s.y + 0.08 + bankSlope * clampedRoadLat;
+    let onCurb = false;
+    let onShoulder = false;
+
+    const curbSide = s.curvature > 0 ? 1 : -1;
+    const onCurbZone =
+      Math.abs(s.curvature) > 0.35 &&
+      Math.sign(lat) === curbSide &&
+      absLat >= halfRoadWidth - 0.15 &&
+      absLat <= halfRoadWidth + 0.95;
+
+    if (onCurbZone) {
+      const curbT = THREE.MathUtils.clamp((absLat - (halfRoadWidth - 0.15)) / 1.1, 0, 1);
+      y = s.y + 0.11 + curbT * 0.03 + bankSlope * halfRoadWidth * curbSide;
+      onCurb = true;
+    } else if (absLat > halfRoadWidth) {
+      // Matches shoulder embankment (0.08 at asphalt edge sloping smoothly to -0.02 at bed outer edge)
+      const shT = THREE.MathUtils.clamp((absLat - halfRoadWidth) / (shoulderW + 1.4), 0, 1);
+      const edgeY = s.y + 0.08 + bankSlope * clampedRoadLat;
+      const bedY = s.y - 0.02 + bankSlope * clampedRoadLat;
+      y = THREE.MathUtils.lerp(edgeY, bedY, shT);
+      onShoulder = true;
+    }
+
+    return { y, sample: s, lateralOffset: lat, onCurb, onShoulder };
+  };
+
   const roadPositions: number[] = [];
   const roadUVs: number[] = [];
   const roadIndices: number[] = [];
@@ -411,13 +456,13 @@ export function buildFujiWorld(
       roughnessMap: textures.asphaltRoughness,
       normalMap: textures.asphaltNormal,
       normalScale: new THREE.Vector2(1.22, 1.22),
-      roughness: 0.78,
-      metalness: 0.08,
+      roughness: 0.80,
+      metalness: 0.06,
       clearcoat: 0.0,
       clearcoatRoughness: 0.16,
-      envMapIntensity: 0.9,
+      envMapIntensity: 0.78,
       polygonOffset: true,
-      polygonOffsetFactor: -1,
+      polygonOffsetFactor: -2,
     }),
   );
   const roadMesh = new THREE.Mesh(roadGeo, asphaltMat);
@@ -429,25 +474,25 @@ export function buildFujiWorld(
   const bedUVs: number[] = [];
   const bedColors: number[] = [];
   const bedIndices: number[] = [];
-  const bedHalfW = halfRoadWidth + shoulderW + 1.4;
-  const vergeW = bedHalfW + 8.5;
+  const bedHalfW = halfRoadWidth + shoulderW + 1.6;
+  const vergeW = bedHalfW + 10.5;
   for (let i = 0; i <= SAMPLE_COUNT; i++) {
     const s = trackSamples[i % SAMPLE_COUNT];
     const b = Math.sin(s.bank) * halfRoadWidth;
     const vU = (i / SAMPLE_COUNT) * 65;
     bedPositions.push(
-      s.x - s.rx * bedHalfW, s.y - 0.14 - b, s.z - s.rz * bedHalfW,
-      s.x + s.rx * bedHalfW, s.y - 0.14 + b, s.z + s.rz * bedHalfW,
-      s.x - s.rx * vergeW, s.y - 3.8, s.z - s.rz * vergeW,
-      s.x + s.rx * vergeW, s.y - 3.8, s.z + s.rz * vergeW,
+      s.x - s.rx * bedHalfW, s.y - 0.02 - b, s.z - s.rz * bedHalfW,
+      s.x + s.rx * bedHalfW, s.y - 0.02 + b, s.z + s.rz * bedHalfW,
+      s.x - s.rx * vergeW, s.y - 4.4, s.z - s.rz * vergeW,
+      s.x + s.rx * vergeW, s.y - 4.4, s.z + s.rz * vergeW,
     );
-    bedUVs.push(0, vU, 1, vU, -0.8, vU, 1.8, vU);
-    // Gravel shoulders -> mossy earthy green-brown slopes
+    bedUVs.push(0, vU, 1, vU, -0.9, vU, 1.9, vU);
+    // Natural gravel shoulders -> mossy earthy green-brown slopes
     bedColors.push(
-      0.34, 0.34, 0.31,
-      0.34, 0.34, 0.31,
-      0.19, 0.25, 0.13,
-      0.19, 0.25, 0.13,
+      0.30, 0.30, 0.27,
+      0.30, 0.30, 0.27,
+      0.17, 0.22, 0.12,
+      0.17, 0.22, 0.12,
     );
     if (i < SAMPLE_COUNT) {
       const o = i * 4;
@@ -505,9 +550,9 @@ export function buildFujiWorld(
   railGeo.computeVertexNormals();
   const railMat = regMat(
     new THREE.MeshStandardMaterial({
-      color: 0xbac0c8,
-      metalness: 0.72,
-      roughness: 0.38,
+      color: 0xaab2bc,
+      metalness: 0.68,
+      roughness: 0.42,
       side: THREE.DoubleSide,
     }),
   );
@@ -516,12 +561,12 @@ export function buildFujiWorld(
   railMesh.receiveShadow = true;
   group.add(railMesh);
 
-  // Guardrail posts & amber reflectors
+  // Guardrail posts & amber reflectors (extended deeply into shoulder embankment — zero floating bases)
   const postStep = 4;
   const postCount = Math.floor(SAMPLE_COUNT / postStep) * 2;
-  const postGeo = regGeo(new THREE.BoxGeometry(0.14, 1.05, 0.14));
+  const postGeo = regGeo(new THREE.BoxGeometry(0.14, 1.45, 0.14));
   const postMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x5c636e, metalness: 0.55, roughness: 0.55 }),
+    new THREE.MeshStandardMaterial({ color: 0x525862, metalness: 0.52, roughness: 0.58 }),
   );
   const postInst = new THREE.InstancedMesh(postGeo, postMat, postCount);
 
@@ -530,7 +575,7 @@ export function buildFujiWorld(
     new THREE.MeshStandardMaterial({
       color: 0xffaa00,
       emissive: new THREE.Color(0xff8800),
-      emissiveIntensity: 0.9,
+      emissiveIntensity: 0.85,
       roughness: 0.25,
     }),
   );
@@ -543,7 +588,7 @@ export function buildFujiWorld(
     for (const side of [-1, 1]) {
       const dist = halfRoadWidth + shoulderW + 0.06;
       const b = Math.sin(s.bank) * halfRoadWidth * side;
-      dummy.position.set(s.x + s.rx * side * dist, s.y + b + 0.42, s.z + s.rz * side * dist);
+      dummy.position.set(s.x + s.rx * side * dist, s.y + b + 0.22, s.z + s.rz * side * dist);
       dummy.rotation.set(0, Math.atan2(s.tx, s.tz), 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
@@ -622,14 +667,14 @@ export function buildFujiWorld(
     return h;
   };
 
-  const terrainHeightAt = (x: number, z: number): number => {
-    let h = rawTerrainHeight(x, z);
+  const queryClosestRoad = (x: number, z: number) => {
     const gx = Math.floor(x / CELL);
     const gz = Math.floor(z / CELL);
     let minD = 9999;
     let roadY = 0;
-    for (let dx = -1; dx <= 1; dx++) {
-      for (let dz = -1; dz <= 1; dz++) {
+    let roadBank = 0;
+    for (let dx = -2; dx <= 2; dx++) {
+      for (let dz = -2; dz <= 2; dz++) {
         const list = roadSpatialGrid.get(`${gx + dx},${gz + dz}`);
         if (!list) continue;
         for (let k = 0; k < list.length; k++) {
@@ -638,31 +683,142 @@ export function buildFujiWorld(
           if (d < minD) {
             minD = d;
             roadY = s.y;
+            roadBank = Math.abs(Math.sin(s.bank) * halfRoadWidth);
           }
         }
       }
     }
-    if (minD < 38) {
-      const blend = 1 - smoothstep(11.8, 38, minD);
-      h = THREE.MathUtils.lerp(h, roadY - 0.56, blend);
+    return { minD, roadY, roadBank };
+  };
+
+  const terrainHeightAt = (x: number, z: number): number => {
+    let h = rawTerrainHeight(x, z);
+    const { minD, roadY, roadBank } = queryClosestRoad(x, z);
+    if (minD < 52) {
+      const floorY = roadY - 0.92 - roadBank;
+      const blend = 1 - smoothstep(15.2, 52, minD);
+      h = THREE.MathUtils.lerp(h, floorY, blend);
     }
     return h;
   };
 
   // === 4. High-Detail Inner Valley Terrain (Slope + Elevation + AO Biome Shading) ===
   const terrainSize = 2600;
-  const terrainSegs = isSoftwareGl ? 116 : 164;
+  const terrainSegs = isSoftwareGl ? 120 : 168;
+  const terrainZOffset = -60;
+  const terrainHalf = terrainSize * 0.5;
+  const terrainCell = terrainSize / terrainSegs;
+  const tRow = terrainSegs + 1;
   const tGeo = regGeo(new THREE.PlaneGeometry(terrainSize, terrainSize, terrainSegs, terrainSegs));
   tGeo.rotateX(-Math.PI / 2);
   const tPos = tGeo.attributes.position as THREE.BufferAttribute;
 
+  // Cache road distance per vertex so the post-mesh triangle safety pass skips ~98% of lookups!
+  const vMinD = new Float32Array(tPos.count);
+  const vRoadY = new Float32Array(tPos.count);
+  const vRoadBank = new Float32Array(tPos.count);
+
   for (let i = 0; i < tPos.count; i++) {
     const vx = tPos.getX(i);
-    const vz = tPos.getZ(i) - 60;
-    const vy = terrainHeightAt(vx, vz);
+    const vz = tPos.getZ(i) + terrainZOffset;
+    const { minD, roadY, roadBank } = queryClosestRoad(vx, vz);
+    vMinD[i] = minD;
+    vRoadY[i] = roadY;
+    vRoadBank[i] = roadBank;
+    let vy = rawTerrainHeight(vx, vz);
+    if (minD < 52) {
+      const floorY = roadY - 0.92 - roadBank;
+      const blend = 1 - smoothstep(15.2, 52, minD);
+      vy = THREE.MathUtils.lerp(vy, floorY, blend);
+    }
     tPos.setXYZ(i, vx, vy, vz);
   }
+
+  // Exact post-mesh triangle-level road corridor safety pass (fast cached lookup!):
+  // guarantees ZERO terrain triangles ever poke above asphalt or shoulder anywhere around the 2.0 km loop!
+  const tIdxAttr = tGeo.getIndex()!;
+  const safeClearance = halfRoadWidth + shoulderW + 2.2;
+  const nearThresh = safeClearance + terrainCell * 1.45;
+  const vSafe = (vi: number) => {
+    if (vMinD[vi] < nearThresh) {
+      const maxAllowed = vRoadY[vi] - 0.52 - vRoadBank[vi];
+      if (tPos.getY(vi) > maxAllowed) {
+        tPos.setY(vi, maxAllowed);
+      }
+    }
+  };
+  for (let k = 0; k < tIdxAttr.count; k += 3) {
+    const ia = tIdxAttr.getX(k);
+    const ib = tIdxAttr.getX(k + 1);
+    const ic = tIdxAttr.getX(k + 2);
+    // Fast skip using cached vertex distances (eliminates ~98% of triangle checks!)
+    if (vMinD[ia] > nearThresh && vMinD[ib] > nearThresh && vMinD[ic] > nearThresh) continue;
+    const ax = tPos.getX(ia), az = tPos.getZ(ia);
+    const bx = tPos.getX(ib), bz = tPos.getZ(ib);
+    const cx = tPos.getX(ic), cz = tPos.getZ(ic);
+    const midX = (ax + bx + cx) / 3;
+    const midZ = (az + bz + cz) / 3;
+    const roadY = Math.min(vRoadY[ia], vRoadY[ib], vRoadY[ic]);
+    const roadBank = Math.max(vRoadBank[ia], vRoadBank[ib], vRoadBank[ic]);
+    const maxY = Math.max(tPos.getY(ia), tPos.getY(ib), tPos.getY(ic));
+    if (maxY <= roadY - 0.52 - roadBank) continue;
+    const pts = [
+      [ax, az],
+      [bx, bz],
+      [cx, cz],
+      [(ax + bx) * 0.5, (az + bz) * 0.5],
+      [(bx + cx) * 0.5, (bz + cz) * 0.5],
+      [(cx + ax) * 0.5, (cz + az) * 0.5],
+      [midX, midZ],
+    ];
+    for (const [px, pz] of pts) {
+      if (queryClosestRoad(px, pz).minD < safeClearance) {
+        vSafe(ia);
+        vSafe(ib);
+        vSafe(ic);
+        break;
+      }
+    }
+  }
   tGeo.computeVertexNormals();
+
+  // Exact barycentric height sampler reading straight from finalized rendered terrain triangles (matches GPU 1:1!)
+  const sampleRenderedTerrainY = (x: number, z: number): number => {
+    const fx = (x + terrainHalf) / terrainCell;
+    const fz = (z - terrainZOffset + terrainHalf) / terrainCell;
+    if (fx < 0 || fx >= terrainSegs || fz < 0 || fz >= terrainSegs) {
+      return rawTerrainHeight(x, z);
+    }
+    const ix = Math.floor(fx);
+    const iz = Math.floor(fz);
+    const u = fx - ix;
+    const v = fz - iz;
+    const ia = iz * tRow + ix;
+    const ib = (iz + 1) * tRow + ix;
+    const ic = (iz + 1) * tRow + ix + 1;
+    const id = iz * tRow + ix + 1;
+    const ya = tPos.getY(ia);
+    const yb = tPos.getY(ib);
+    const yc = tPos.getY(ic);
+    const yd = tPos.getY(id);
+    // Matches Three.js PlaneGeometry quad winding: (a, b, d) for u+v<=1, (b, c, d) for u+v>1
+    if (u + v <= 1) {
+      return ya + (yd - ya) * u + (yb - ya) * v;
+    }
+    return yc + (yb - yc) * (1 - u) + (yd - yc) * (1 - v);
+  };
+
+  // Slope-aware minimum height across a circular object footprint (guarantees zero downhill floating!)
+  const sampleMinTerrainY = (x: number, z: number, radius: number): number => {
+    let minY = sampleRenderedTerrainY(x, z);
+    const r = Math.max(0.25, radius);
+    for (let k = 0; k < 4; k++) {
+      const ang = k * Math.PI * 0.5;
+      const py = sampleRenderedTerrainY(x + Math.cos(ang) * r, z + Math.sin(ang) * r);
+      if (py < minY) minY = py;
+    }
+    return minY;
+  };
 
   const tNorm = tGeo.attributes.normal as THREE.BufferAttribute;
   const tColors = new Float32Array(tPos.count * 3);
@@ -673,51 +829,51 @@ export function buildFujiWorld(
     const vy = tPos.getY(i);
     const vz = tPos.getZ(i);
     const ny = Math.max(0, tNorm.getY(i));
-    const slope = 1 - ny; // 0 flat, >0.25 steep cliff
+    const slope = 1 - ny;
 
     const patch = fbm(vx * 0.0085 + 2.4, vz * 0.0085 - 1.1, 3);
-    const n = hash2(vx * 0.13, vz * 0.13) * 0.05 - 0.025;
+    const n = hash2(vx * 0.13, vz * 0.13) * 0.045 - 0.0225;
 
-    // Base meadow/forest vegetation palette (authentic muted Japanese cedar-mountain greens)
+    // Cinematic natural Japanese alpine vegetation palette (restrained saturation, crisp variation)
     if (vy < -0.6) {
-      tmpColor.setRGB(0.24 + n, 0.23 + n, 0.21 + n); // wet dark volcanic pebble shoreline
+      tmpColor.setRGB(0.21 + n, 0.21 + n, 0.19 + n); // dark wet volcanic pebble shore
     } else if (vy < 18) {
-      const grassMix = smoothstep(0.32, 0.72, patch);
+      const grassMix = smoothstep(0.30, 0.72, patch);
       tmpColor.setRGB(
-        THREE.MathUtils.lerp(0.16, 0.25, grassMix) + n,
-        THREE.MathUtils.lerp(0.24, 0.28, grassMix) + n,
-        THREE.MathUtils.lerp(0.11, 0.14, grassMix) + n,
+        THREE.MathUtils.lerp(0.14, 0.22, grassMix) + n,
+        THREE.MathUtils.lerp(0.21, 0.26, grassMix) + n,
+        THREE.MathUtils.lerp(0.10, 0.13, grassMix) + n,
       );
     } else if (vy < 62) {
       const t = (vy - 18) / 44;
       tmpColor.setRGB(
-        THREE.MathUtils.lerp(0.15, 0.24, t) + n,
-        THREE.MathUtils.lerp(0.22, 0.23, t) + n,
+        THREE.MathUtils.lerp(0.14, 0.22, t) + n,
+        THREE.MathUtils.lerp(0.20, 0.22, t) + n,
         THREE.MathUtils.lerp(0.11, 0.18, t) + n,
       );
     } else {
       const t = Math.min(1, (vy - 62) / 58);
       tmpColor.setRGB(
-        THREE.MathUtils.lerp(0.24, 0.56, t) + n,
-        THREE.MathUtils.lerp(0.23, 0.58, t) + n,
-        THREE.MathUtils.lerp(0.21, 0.65, t) + n,
+        THREE.MathUtils.lerp(0.22, 0.50, t) + n,
+        THREE.MathUtils.lerp(0.22, 0.53, t) + n,
+        THREE.MathUtils.lerp(0.20, 0.60, t) + n,
       );
     }
 
-    // Steep slope reveals warm reddish-brown soil mixed with mossy stratified basalt rock
+    // Steep slope reveals warm volcanic soil mixed with weathered basalt rock
     const rockBlend = smoothstep(0.14, 0.36, slope);
     if (rockBlend > 0.001) {
       const soilPatch = smoothstep(0.35, 0.72, patch);
-      const rr = THREE.MathUtils.lerp(0.24, 0.31, soilPatch) + n;
-      const rg = THREE.MathUtils.lerp(0.24, 0.22, soilPatch) + n;
-      const rb = THREE.MathUtils.lerp(0.22, 0.17, soilPatch) + n;
+      const rr = THREE.MathUtils.lerp(0.22, 0.28, soilPatch) + n;
+      const rg = THREE.MathUtils.lerp(0.22, 0.20, soilPatch) + n;
+      const rb = THREE.MathUtils.lerp(0.20, 0.16, soilPatch) + n;
       tmpColor.r = THREE.MathUtils.lerp(tmpColor.r, rr, rockBlend);
       tmpColor.g = THREE.MathUtils.lerp(tmpColor.g, rg, rockBlend);
       tmpColor.b = THREE.MathUtils.lerp(tmpColor.b, rb, rockBlend);
     }
 
-    // Soft valley ambient occlusion darkening in low creases near steeper terrain
-    const ao = THREE.MathUtils.clamp(0.76 + (vy + 4) * 0.008 + ny * 0.22, 0.68, 1.0);
+    // Grounded valley ambient occlusion darkening in low creases and steeper faces
+    const ao = THREE.MathUtils.clamp(0.68 + (vy + 4) * 0.008 + ny * 0.26, 0.62, 0.99);
     tColors[i * 3] = THREE.MathUtils.clamp(tmpColor.r * ao, 0, 1);
     tColors[i * 3 + 1] = THREE.MathUtils.clamp(tmpColor.g * ao, 0, 1);
     tColors[i * 3 + 2] = THREE.MathUtils.clamp(tmpColor.b * ao, 0, 1);
@@ -729,7 +885,7 @@ export function buildFujiWorld(
       vertexColors: true,
       map: textures.groundDetailMap,
       normalMap: textures.groundDetailNormal,
-      normalScale: new THREE.Vector2(1.05, 1.05),
+      normalScale: new THREE.Vector2(1.08, 1.08),
       roughness: 1.0,
       metalness: 0.0,
       envMapIntensity: 0.02,
@@ -785,15 +941,15 @@ export function buildFujiWorld(
       rVerts.push(x, h, z);
       rUvs.push(u * 16, t * 5);
 
-      // Authentic atmospheric indigo-slate mountain range coloring (deepens with distance!)
+      // Authentic atmospheric indigo-slate mountain range coloring (restrained saturation)
       const distFactor = smoothstep(0.1, 0.9, t);
-      const highDust = smoothstep(145, 225, h) * 0.42;
-      let cr = THREE.MathUtils.lerp(0.19, 0.34, distFactor);
-      let cg = THREE.MathUtils.lerp(0.24, 0.39, distFactor);
-      let cb = THREE.MathUtils.lerp(0.24, 0.56, distFactor);
-      cr = THREE.MathUtils.lerp(cr, 0.72, highDust);
-      cg = THREE.MathUtils.lerp(cg, 0.76, highDust);
-      cb = THREE.MathUtils.lerp(cb, 0.88, highDust);
+      const highDust = smoothstep(145, 225, h) * 0.36;
+      let cr = THREE.MathUtils.lerp(0.17, 0.30, distFactor);
+      let cg = THREE.MathUtils.lerp(0.21, 0.35, distFactor);
+      let cb = THREE.MathUtils.lerp(0.22, 0.48, distFactor);
+      cr = THREE.MathUtils.lerp(cr, 0.66, highDust);
+      cg = THREE.MathUtils.lerp(cg, 0.70, highDust);
+      cb = THREE.MathUtils.lerp(cb, 0.78, highDust);
       rColors.push(cr, cg, cb);
     }
   }
@@ -876,27 +1032,27 @@ export function buildFujiWorld(
         const finalSnow = Math.max(0, snowMask * (1 - ribExposure * 0.86));
 
         const rockWarm = valueNoise(ca * 11.0 + 3.0, sa * 11.0 + v52);
-        let r = 82 + gully * 34 + rockWarm * 18;
-        let g = 74 + gully * 30 + rockWarm * 12;
-        let b = 72 + gully * 26 + rockWarm * 10;
+        let r = 72 + gully * 32 + rockWarm * 14;
+        let g = 69 + gully * 29 + rockWarm * 12;
+        let b = 70 + gully * 26 + rockWarm * 10;
 
         const forestTop = 0.46 + sa11Arr[ix] + (g1 - 0.5) * 0.08;
         const forestMask = 1 - smoothstep(forestTop - 0.09, forestTop + 0.04, v);
-        r = r + (44 + treeTex * 24 + fine * 10 - r) * forestMask;
-        g = g + (62 + treeTex * 28 + fine * 12 - g) * forestMask;
-        b = b + (46 + treeTex * 18 + fine * 8 - b) * forestMask;
+        r = r + (38 + treeTex * 22 + fine * 9 - r) * forestMask;
+        g = g + (54 + treeTex * 24 + fine * 10 - g) * forestMask;
+        b = b + (40 + treeTex * 16 + fine * 8 - b) * forestMask;
 
-        const foothillMask = (1 - smoothstep(0.06, 0.22 + (treeTex - 0.5) * 0.06, v)) * 0.72;
-        r = r + (88 + treeTex * 28 - r) * foothillMask;
-        g = g + (76 + treeTex * 22 - g) * foothillMask;
-        b = b + (58 + treeTex * 16 - b) * foothillMask;
+        const foothillMask = (1 - smoothstep(0.06, 0.22 + (treeTex - 0.5) * 0.06, v)) * 0.70;
+        r = r + (74 + treeTex * 24 - r) * foothillMask;
+        g = g + (68 + treeTex * 20 - g) * foothillMask;
+        b = b + (54 + treeTex * 14 - b) * foothillMask;
 
         const shadowCrease = 1 - gully;
-        r = r + (248 - shadowCrease * 82 - r) * finalSnow;
-        g = g + (250 - shadowCrease * 68 - g) * finalSnow;
-        b = b + (255 - shadowCrease * 28 - b) * finalSnow;
+        r = r + (236 - shadowCrease * 78 - r) * finalSnow;
+        g = g + (241 - shadowCrease * 64 - g) * finalSnow;
+        b = b + (248 - shadowCrease * 30 - b) * finalSnow;
 
-        const creaseShade = 0.76 + gully * 0.36;
+        const creaseShade = 0.74 + gully * 0.34;
         const idx = (rowOff + ix) << 2;
         data[idx] = Math.min(255, Math.max(0, r * creaseShade));
         data[idx + 1] = Math.min(255, Math.max(0, g * creaseShade));
@@ -1138,8 +1294,8 @@ export function buildFujiWorld(
   if (!isSoftwareGl) {
     const reflector = new Reflector(lakeGeo, {
       clipBias: 0.004,
-      textureWidth: 1024,
-      textureHeight: 1024,
+      textureWidth: 512,
+      textureHeight: 512,
       color: 0x7a96bc,
     });
     reflector.rotation.x = -Math.PI / 2;
@@ -1309,25 +1465,26 @@ export function buildFujiWorld(
   for (let i = 0; i < HOUSE_COUNT; i++) {
     const hx = -680 + (i / HOUSE_COUNT) * 1340 + (hash2(i, 3.1) - 0.5) * 26;
     const hz = -898 + (hash2(i, 5.7) - 0.5) * 38;
-    const hy = rawTerrainHeight(hx, hz);
-    if (hy < -1.0) continue;
     const hw = 7 + hash2(i, 1.2) * 14;
     const hh = 5 + hash2(i, 2.3) * 6.5;
     const hd = 6 + hash2(i, 4.4) * 10;
+    const hy = sampleMinTerrainY(hx, hz, Math.max(hw, hd) * 0.55);
+    if (hy < 0.2) continue;
+    const foundH = hh + 2.6;
     const yaw = (hash2(i, 6.6) - 0.5) * 0.5;
-    dummy.position.set(hx, hy + hh * 0.5 - 0.5, hz);
+    dummy.position.set(hx, hy + foundH * 0.5 - 2.6, hz);
     dummy.rotation.set(0, yaw, 0);
-    dummy.scale.set(hw, hh, hd);
+    dummy.scale.set(hw, foundH, hd);
     dummy.updateMatrix();
     houseBodies.setMatrixAt(hPlaced, dummy.matrix);
 
-    dummy.position.set(hx, hy + hh + hh * 0.24 - 0.5, hz);
+    dummy.position.set(hx, hy + hh + hh * 0.24 - 0.1, hz);
     dummy.rotation.set(0, yaw + Math.PI / 4, 0);
     dummy.scale.set(hw * 0.95, hh * 0.65, hd * 0.95);
     dummy.updateMatrix();
     houseRoofs.setMatrixAt(hPlaced, dummy.matrix);
 
-    dummy.position.set(hx, hy + hh * 0.55 - 0.5, hz);
+    dummy.position.set(hx, hy + hh * 0.55, hz);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(hw * 0.6, hh * 0.4, hd);
     dummy.updateMatrix();
@@ -1442,7 +1599,7 @@ export function buildFujiWorld(
 
   const lampStep = 32;
   const lampPoleCount = Math.floor(SAMPLE_COUNT / lampStep);
-  const lampPoleGeo = regGeo(new THREE.CylinderGeometry(0.11, 0.16, 7.6, 8));
+  const lampPoleGeo = regGeo(new THREE.CylinderGeometry(0.11, 0.16, 9.2, 8));
   const lampArmGeo = regGeo(new THREE.BoxGeometry(2.6, 0.14, 0.14));
   const lampHeadGeo = regGeo(new THREE.BoxGeometry(0.95, 0.16, 0.42));
   const lampPoleInst = new THREE.InstancedMesh(lampPoleGeo, gantrySteelMat, lampPoleCount);
@@ -1454,11 +1611,12 @@ export function buildFujiWorld(
     const side = idx % 2 === 0 ? -1 : 1;
     const dist = halfRoadWidth + shoulderW + 1.0;
     const px = s.x + s.rx * side * dist;
-    const py = s.y;
+    const py = s.y + Math.sin(s.bank) * halfRoadWidth * side;
     const pz = s.z + s.rz * side * dist;
     const yaw = Math.atan2(s.tx, s.tz);
 
-    dummy.position.set(px, py + 3.8, pz);
+    // Pole extends 1.6m below shoulder surface so zero lamp bases ever float on sloped verges
+    dummy.position.set(px, py + 3.0, pz);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -1489,9 +1647,9 @@ export function buildFujiWorld(
 
   const lanternCount = 34;
   const stoneMat = regMat(
-    new THREE.MeshStandardMaterial({ color: 0x767871, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.02 }),
+    new THREE.MeshStandardMaterial({ color: 0x6f726b, roughness: 1.0, metalness: 0.0, envMapIntensity: 0.02 }),
   );
-  const lanternPostInst = new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(0.45, 1.85, 0.45)), stoneMat, lanternCount);
+  const lanternPostInst = new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(0.45, 2.8, 0.45)), stoneMat, lanternCount);
   const lanternCapInst = new THREE.InstancedMesh(regGeo(new THREE.ConeGeometry(0.75, 0.55, 4)), stoneMat, lanternCount);
   const lanternBulbInst = new THREE.InstancedMesh(regGeo(new THREE.BoxGeometry(0.42, 0.42, 0.42)), lanternGlowMat, lanternCount);
   let lIdx = 0;
@@ -1500,10 +1658,12 @@ export function buildFujiWorld(
     const side = i % 2 === 0 ? 1 : -1;
     const lx = s.x + s.rx * side * (halfRoadWidth + shoulderW + 2.5);
     const lz = s.z + s.rz * side * (halfRoadWidth + shoulderW + 2.5);
-    const ly = s.y - 0.1;
+    const groundY = Math.min(s.y - 0.1, sampleMinTerrainY(lx, lz, 0.35));
+    const ly = Math.max(groundY, s.y - 0.95);
     const yaw = Math.atan2(s.tx, s.tz);
 
-    dummy.position.set(lx, ly + 0.9, lz);
+    // Pedestal base extends cleanly down beneath groundY
+    dummy.position.set(lx, ly + 0.45, lz);
     dummy.rotation.set(0, yaw, 0);
     dummy.scale.set(1, 1, 1);
     dummy.updateMatrix();
@@ -1520,6 +1680,7 @@ export function buildFujiWorld(
     lIdx++;
   }
   for (const im of [lanternPostInst, lanternBulbInst, lanternCapInst]) {
+    im.count = lIdx;
     im.instanceMatrix.needsUpdate = true;
     im.computeBoundingSphere();
     group.add(im);
@@ -1561,7 +1722,7 @@ export function buildFujiWorld(
   const cedarCardsC = new THREE.InstancedMesh(cedarCardGeo, cedarCardMat, CEDAR_COUNT);
   if (!isSoftwareGl) {
     cedarTrunks.castShadow = true;
-    cedarCardsA.castShadow = true;
+    // Alpha-tested double-sided canopy cards skipped in shadow pass for massive FPS gain
   }
 
   let cedarPlaced = 0;
@@ -1570,10 +1731,10 @@ export function buildFujiWorld(
     const rz = (hash2(i * 2.37, 7.13) - 0.5) * 1450 + 40;
     // Keep lake water & panoramic sightline clear
     if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 720) continue;
-    const y = rawTerrainHeight(rx, rz);
-    if (y < 0.0 || y > 82) continue;
     const closest = findClosestTrackPoint(rx, rz);
-    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + 7.2) continue;
+    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.8) continue;
+    const y = sampleMinTerrainY(rx, rz, 0.8);
+    if (y < 0.25 || y > 82) continue;
 
     // Natural clumping using fBM forest density
     const density = fbm(rx * 0.008, rz * 0.008, 2);
@@ -1585,18 +1746,18 @@ export function buildFujiWorld(
     const leanX = (hash2(i, 6.1) - 0.5) * 0.06;
     const leanZ = (hash2(i, 7.8) - 0.5) * 0.06;
     const tint = new THREE.Color().setHSL(
-      0.27 + (hash2(i, 1.4) - 0.5) * 0.06,
-      0.28 + hash2(i, 2.1) * 0.14,
-      0.66 + hash2(i, 2.8) * 0.28,
+      0.26 + (hash2(i, 1.4) - 0.5) * 0.07,
+      0.22 + hash2(i, 2.1) * 0.14,
+      0.62 + hash2(i, 2.8) * 0.26,
     );
 
-    dummy.position.set(rx, y + 5.2 * sc, rz);
+    dummy.position.set(rx, y + 4.6 * sc, rz);
     dummy.rotation.set(leanX, rot, leanZ);
     dummy.scale.set(sc * 0.92, sc, sc * 0.92);
     dummy.updateMatrix();
     cedarTrunks.setMatrixAt(cedarPlaced, dummy.matrix);
 
-    const cy = y + 8.6 * sc;
+    const cy = y + 8.0 * sc;
     dummy.position.set(rx, cy, rz);
     dummy.scale.set(scW, sc, 1);
 
@@ -1694,7 +1855,7 @@ export function buildFujiWorld(
   const pineCanopyInst = new THREE.InstancedMesh(pineCanopyGeo, pineCanopyMat, PINE_COUNT);
   if (!isSoftwareGl) {
     pineWoodInst.castShadow = true;
-    pineCanopyInst.castShadow = true;
+    // Alpha-tested double-sided pine canopy skipped in shadow pass for massive FPS gain
   }
 
   let pinePlaced = 0;
@@ -1702,21 +1863,21 @@ export function buildFujiWorld(
     const rx = (hash2(i * 2.13, 8.1) - 0.5) * 1450;
     const rz = (hash2(i * 1.49, 4.7) - 0.5) * 1250 + 80;
     if (rz < -245 && rz > -820 && Math.abs(rx + 25) < 700) continue;
-    const y = rawTerrainHeight(rx, rz);
-    if (y < -0.1 || y > 68) continue;
     const closest = findClosestTrackPoint(rx, rz);
-    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + 6.8) continue;
+    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 4.4) continue;
+    const y = sampleMinTerrainY(rx, rz, 0.75);
+    if (y < 0.25 || y > 68) continue;
 
     const sc = 0.76 + hash2(i, 7.7) * 0.94;
     const yaw = hash2(i, 3.9) * Math.PI * 2;
     const lean = (hash2(i, 2.5) - 0.5) * 0.14;
     const tint = new THREE.Color().setHSL(
-      0.27 + (hash2(i, 8.2) - 0.5) * 0.05,
-      0.30 + hash2(i, 5.1) * 0.12,
-      0.72 + hash2(i, 6.4) * 0.24,
+      0.26 + (hash2(i, 8.2) - 0.5) * 0.06,
+      0.24 + hash2(i, 5.1) * 0.12,
+      0.66 + hash2(i, 6.4) * 0.22,
     );
 
-    dummy.position.set(rx, y - 0.35, rz);
+    dummy.position.set(rx, y - 0.85 * sc, rz);
     dummy.rotation.set(lean * 0.5, yaw, lean);
     dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
@@ -1744,15 +1905,15 @@ export function buildFujiWorld(
   for (let i = 0; i < SHORE_TREES; i++) {
     const tx = -740 + (i / SHORE_TREES) * 1480 + (hash2(i, 9.1) - 0.5) * 16;
     const tz = -888 + (hash2(i, 4.3) - 0.5) * 34;
-    const ty = rawTerrainHeight(tx, tz);
-    if (ty < -1.0) continue;
+    const ty = sampleMinTerrainY(tx, tz, 1.2);
+    if (ty < 0.2) continue;
     const sc = 0.9 + hash2(i, 2.7) * 1.4;
-    dummy.position.set(tx, ty + 7.2 * sc, tz);
+    dummy.position.set(tx, ty + 6.2 * sc, tz);
     dummy.rotation.set(0, hash2(i, 1.8) * Math.PI, 0);
     dummy.scale.set(sc * 1.1, sc, 1);
     dummy.updateMatrix();
     shoreCards.setMatrixAt(sPlaced, dummy.matrix);
-    shoreCards.setColorAt(sPlaced, new THREE.Color(0.28, 0.34, 0.34));
+    shoreCards.setColorAt(sPlaced, new THREE.Color(0.26, 0.32, 0.31));
     sPlaced++;
   }
   shoreCards.count = sPlaced;
@@ -1792,13 +1953,15 @@ export function buildFujiWorld(
     const u = i / SAKURA_COUNT;
     const s = sampleTrackAtDistance(u * trackLength);
     const side = i % 2 === 0 ? 1 : -1;
-    const dist = halfRoadWidth + 6.4 + hash2(i, 4.1) * 9.5;
+    const dist = halfRoadWidth + shoulderW + 4.4 + hash2(i, 4.1) * 9.5;
     const sx = s.x + s.rx * side * dist;
     const sz = s.z + s.rz * side * dist;
-    const sy = s.y - 0.45;
+    const groundY = sampleMinTerrainY(sx, sz, 0.7);
+    if (groundY < 0.15) continue;
+    const sy = groundY - 0.75;
     const sc = 0.80 + hash2(i, 8.7) * 0.50;
     const yaw = hash2(i, 1.9) * Math.PI * 2;
-    const tint = new THREE.Color().setHSL(0.95 + (hash2(i, 6.2) - 0.5) * 0.02, 0.10, 0.90);
+    const tint = new THREE.Color().setHSL(0.95 + (hash2(i, 6.2) - 0.5) * 0.02, 0.08, 0.86);
 
     dummy.rotation.set(0.03, yaw, 0.06);
     dummy.scale.set(sc, sc, sc);
@@ -1835,6 +1998,7 @@ export function buildFujiWorld(
     sakPlaced++;
   }
   for (const im of [sakTrunks, sakLimbA, sakLimbB, sakCardsA, sakCardsB, sakCardsC]) {
+    im.count = sakPlaced;
     im.instanceMatrix.needsUpdate = true;
     if (im.instanceColor) im.instanceColor.needsUpdate = true;
     im.computeBoundingSphere();
@@ -1864,15 +2028,16 @@ export function buildFujiWorld(
     const u = (i / GRASS_COUNT) + (hash2(i, 1.1) - 0.5) * 0.002;
     const s = sampleTrackAtDistance(u * trackLength);
     const side = i % 2 === 0 ? 1 : -1;
-    const dist = halfRoadWidth + shoulderW + 0.6 + hash2(i, 3.7) * 9.0;
+    const dist = halfRoadWidth + shoulderW + 1.8 + hash2(i, 3.7) * 9.5;
     const gx = s.x + s.rx * side * dist;
     const gz = s.z + s.rz * side * dist;
-    const gy = terrainHeightAt(gx, gz);
+    const gy = sampleRenderedTerrainY(gx, gz);
+    if (gy < -0.2) continue;
     const sc = 0.72 + hash2(i, 5.9) * 1.15;
     const yaw = hash2(i, 7.2) * Math.PI * 2;
-    const tint = new THREE.Color().setHSL(0.22 + (hash2(i, 4.4) - 0.5) * 0.08, 0.25, 0.72 + hash2(i, 2.2) * 0.24);
+    const tint = new THREE.Color().setHSL(0.22 + (hash2(i, 4.4) - 0.5) * 0.07, 0.21, 0.66 + hash2(i, 2.2) * 0.24);
 
-    dummy.position.set(gx, gy + 0.52 * sc, gz);
+    dummy.position.set(gx, gy + 0.42 * sc, gz);
     dummy.scale.set(sc * 1.15, sc, 1);
     dummy.rotation.set(0, yaw, 0);
     dummy.updateMatrix();
@@ -1912,25 +2077,27 @@ export function buildFujiWorld(
       map: textures.rockMap,
       normalMap: textures.rockNormal,
       normalScale: new THREE.Vector2(1.4, 1.4),
-      roughness: 1.0,
+      roughness: 0.96,
       metalness: 0.0,
       envMapIntensity: 0.02,
-      color: 0x767a72,
+      color: 0x696d66,
     }),
   );
   const rockInst = new THREE.InstancedMesh(rockGeo, rockMat, ROCK_COUNT);
   let rockPlaced = 0;
-  for (let i = 0; i < 650 && rockPlaced < ROCK_COUNT; i++) {
+  for (let i = 0; i < 950 && rockPlaced < ROCK_COUNT; i++) {
     const rx = (hash2(i * 3.1, 1.2) - 0.5) * 1050;
     const rz = (hash2(i * 1.9, 5.4) - 0.5) * 950 + 60;
-    const closest = findClosestTrackPoint(rx, rz);
-    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + 5.2) continue;
-    const y = rawTerrainHeight(rx, rz);
-    if (y < -1.0) continue;
     const sc = 0.55 + hash2(i, 6.7) * 2.8;
-    dummy.position.set(rx, y + sc * 0.25, rz);
-    dummy.rotation.set(hash2(i, 2.1) * 0.35, hash2(i, 3.2) * Math.PI * 2, hash2(i, 4.3) * 0.35);
-    dummy.scale.set(sc * 1.3, sc * 0.68, sc);
+    const rockFootprintR = sc * 1.65;
+    const closest = findClosestTrackPoint(rx, rz);
+    if (Math.sqrt(closest.distanceSq) < halfRoadWidth + shoulderW + 3.6 + rockFootprintR) continue;
+    const minY = sampleMinTerrainY(rx, rz, rockFootprintR * 0.7);
+    if (minY < 0.05) continue;
+    // Firmly embed ~28% of rock height below lowest footprint point so zero boulders float on slopes!
+    dummy.position.set(rx, minY + sc * 0.14, rz);
+    dummy.rotation.set(hash2(i, 2.1) * 0.30, hash2(i, 3.2) * Math.PI * 2, hash2(i, 4.3) * 0.30);
+    dummy.scale.set(sc * 1.3, sc * 0.74, sc);
     dummy.updateMatrix();
     rockInst.setMatrixAt(rockPlaced, dummy.matrix);
     rockPlaced++;
@@ -1975,19 +2142,20 @@ export function buildFujiWorld(
     const u = (i / FERN_COUNT) + (hash2(i, 5.1) - 0.5) * 0.004;
     const s = sampleTrackAtDistance(u * trackLength);
     const side = i % 2 === 0 ? -1 : 1;
-    const dist = halfRoadWidth + shoulderW + 1.4 + hash2(i, 8.3) * 8.2;
+    const dist = halfRoadWidth + shoulderW + 2.2 + hash2(i, 8.3) * 8.4;
     const fx = s.x + s.rx * side * dist;
     const fz = s.z + s.rz * side * dist;
-    const fy = terrainHeightAt(fx, fz);
+    const fy = sampleRenderedTerrainY(fx, fz);
+    if (fy < -0.1) continue;
     const sc = 0.72 + hash2(i, 2.9) * 0.78;
-    dummy.position.set(fx, fy - 0.06, fz);
+    dummy.position.set(fx, fy - 0.14, fz);
     dummy.rotation.set(0, hash2(i, 9.7) * Math.PI * 2, 0);
     dummy.scale.set(sc, sc, sc);
     dummy.updateMatrix();
     fernInst.setMatrixAt(fernPlaced, dummy.matrix);
     fernInst.setColorAt(
       fernPlaced,
-      new THREE.Color().setHSL(0.24 + (hash2(i, 3.3) - 0.5) * 0.05, 0.35, 0.68 + hash2(i, 7.2) * 0.24),
+      new THREE.Color().setHSL(0.24 + (hash2(i, 3.3) - 0.5) * 0.05, 0.29, 0.64 + hash2(i, 7.2) * 0.22),
     );
     fernPlaced++;
   }
@@ -2011,27 +2179,28 @@ export function buildFujiWorld(
     new THREE.MeshStandardMaterial({ map: textures.signRouteBadge, roughness: 0.38, metalness: 0.14 }),
   );
 
-  const chevPoleGeo = regGeo(new THREE.CylinderGeometry(0.055, 0.065, 2.1, 8));
+  const chevPoleGeo = regGeo(new THREE.CylinderGeometry(0.055, 0.065, 3.4, 8));
   const chevBoardGeo = regGeo(new THREE.BoxGeometry(0.95, 0.62, 0.05));
   const chevSamples = trackSamples.filter((s, idx) => idx % 10 === 0 && Math.abs(s.curvature) > 0.52);
   if (chevSamples.length > 0) {
     const chevPoles = new THREE.InstancedMesh(chevPoleGeo, signPoleMat, chevSamples.length);
     const chevBoards = new THREE.InstancedMesh(chevBoardGeo, chevronMat, chevSamples.length);
     chevSamples.forEach((s, idx) => {
-      // Place chevron on the OUTSIDE of the bend facing approaching traffic!
+      // Place chevron on the OUTSIDE of the bend facing approaching traffic, pole deeply seated!
       const side = s.curvature > 0 ? -1 : 1;
       const dist = halfRoadWidth + shoulderW + 0.75;
       const sx = s.x + s.rx * side * dist;
       const sz = s.z + s.rz * side * dist;
+      const sy = s.y + Math.sin(s.bank) * halfRoadWidth * side;
       const yaw = Math.atan2(-s.tx, -s.tz);
 
-      dummy.position.set(sx, s.y + 1.05, sz);
+      dummy.position.set(sx, sy + 0.38, sz);
       dummy.rotation.set(0, yaw, 0);
       dummy.scale.set(1, 1, 1);
       dummy.updateMatrix();
       chevPoles.setMatrixAt(idx, dummy.matrix);
 
-      dummy.position.set(sx, s.y + 1.92, sz);
+      dummy.position.set(sx, sy + 1.92, sz);
       dummy.rotation.set(0, yaw + (s.curvature > 0 ? 0.25 : -0.25), 0);
       dummy.scale.set(s.curvature > 0 ? 1 : -1, 1, 1);
       dummy.updateMatrix();
@@ -2044,18 +2213,19 @@ export function buildFujiWorld(
     group.add(chevPoles, chevBoards);
   }
 
-  // Speed limit 60 circular signs
+  // Speed limit 60 circular signs (poles seated deeply below embankment!)
   for (const frac of [0.10, 0.34, 0.54, 0.78, 0.92]) {
     const s = sampleTrackAtDistance(trackLength * frac);
     const dist = halfRoadWidth + shoulderW + 0.95;
     const sx = s.x + s.rx * dist;
     const sz = s.z + s.rz * dist;
-    const pole = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.06, 0.07, 3.3, 8)), signPoleMat);
-    pole.position.set(sx, s.y + 1.65, sz);
+    const sy = s.y + Math.sin(s.bank) * halfRoadWidth;
+    const pole = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.06, 0.07, 4.6, 8)), signPoleMat);
+    pole.position.set(sx, sy + 0.95, sz);
     group.add(pole);
 
     const disc = new THREE.Mesh(regGeo(new THREE.CircleGeometry(0.46, 24)), speedMat);
-    disc.position.set(sx, s.y + 3.05, sz);
+    disc.position.set(sx, sy + 3.05, sz);
     disc.rotation.y = Math.atan2(-s.tx, -s.tz);
     group.add(disc);
   }
@@ -2066,105 +2236,71 @@ export function buildFujiWorld(
     const dist = halfRoadWidth + shoulderW + 1.25;
     const sx = s.x + s.rx * dist;
     const sz = s.z + s.rz * dist;
+    const sy = s.y + Math.sin(s.bank) * halfRoadWidth;
     const yaw = Math.atan2(-s.tx, -s.tz);
 
-    const rPole = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.09, 0.11, 4.9, 8)), signPoleMat);
-    rPole.position.set(sx, s.y + 2.45, sz);
+    const rPole = new THREE.Mesh(regGeo(new THREE.CylinderGeometry(0.09, 0.11, 6.2, 8)), signPoleMat);
+    rPole.position.set(sx, sy + 1.75, sz);
     group.add(rPole);
 
     const board = new THREE.Mesh(regGeo(new THREE.BoxGeometry(2.6, 1.45, 0.08)), routeMat);
-    board.position.set(sx - s.rx * 0.95, s.y + 4.35, sz - s.rz * 0.95);
+    board.position.set(sx - s.rx * 0.95, sy + 4.35, sz - s.rz * 0.95);
     board.rotation.y = yaw;
     group.add(board);
 
     const arm = new THREE.Mesh(regGeo(new THREE.BoxGeometry(1.15, 0.11, 0.11)), signPoleMat);
-    arm.position.set(sx - s.rx * 0.55, s.y + 4.35, sz - s.rz * 0.55);
+    arm.position.set(sx - s.rx * 0.55, sy + 4.35, sz - s.rz * 0.55);
     arm.rotation.y = yaw;
     group.add(arm);
   }
 
   }; // end buildGrassRocksFernsSigns
 
-  // Progressive non-blocking background loader (keeps frame 1 instant while finishing full 100% world quality!)
+  const buildFujiHighRes = () => {
+    // Clean single-pass 1024×512 high-resolution Fuji albedo & bump upgrade (4× faster than 2048×1024!)
+    const fullW = isSoftwareGl ? 512 : 1024;
+    const fullH = isSoftwareGl ? 256 : 512;
+    const { colTex: hiCol, bumpTex: hiBump } = buildFujiTexturesAt(fullW, fullH);
+    const oldCol = snowCapMat.map;
+    const oldBump = snowCapMat.bumpMap;
+    snowCapMat.map = hiCol;
+    snowCapMat.bumpMap = hiBump;
+    snowCapMat.needsUpdate = true;
+    oldCol?.dispose();
+    oldBump?.dispose();
+  };
+
+  const getProgressiveTasks = () => [
+    { label: 'Building Lake Kawaguchiko island & village', run: buildIslandAndVillage },
+    { label: 'Placing Torii gates & road lamps', run: buildToriiAndLamps },
+    { label: 'Planting Japanese cedar forest', run: buildCedarForest },
+    { label: 'Adding shoreline cypress treeline', run: buildShorelineTrees },
+    { label: 'Placing gnarled Japanese pines', run: buildPineAndSakura },
+    { label: 'Adding sakura blossoms along circuit', run: buildSakuraAndUnderbrush },
+    { label: 'Grounding rocks, grass, ferns & signage', run: buildGrassRocksFernsSigns },
+    { label: 'Refining Mount Fuji snow & volcanic ridges', run: buildFujiHighRes },
+  ];
+
+  // Progressive non-blocking background loader (fallback if called directly)
   const startProgressiveLoading = (onComplete?: () => void) => {
     if (progressiveStarted || worldDisposed) return;
     progressiveStarted = true;
-
-    const tasks: (() => void)[] = [
-      buildIslandAndVillage,
-      buildToriiAndLamps,
-      buildCedarForest,
-      buildShorelineTrees,
-      buildPineAndSakura,
-      buildSakuraAndUnderbrush,
-      buildGrassRocksFernsSigns,
-    ];
-
-    // Row-sliced upgrade of Mount Fuji texture to full 2048×1024 (1024×512 on software GL)
-    const fullW = isSoftwareGl ? 1024 : 2048;
-    const fullH = isSoftwareGl ? 512 : 1024;
-    const cCol = document.createElement('canvas');
-    cCol.width = fullW;
-    cCol.height = fullH;
-    const cCtx = cCol.getContext('2d')!;
-    const cBump = document.createElement('canvas');
-    cBump.width = fullW;
-    cBump.height = fullH;
-    const bCtx = cBump.getContext('2d')!;
-    const colImg = cCtx.createImageData(fullW, fullH);
-    const bumpImg = bCtx.createImageData(fullW, fullH);
-    const trig = makeFujiTrigTables(fullW);
-    const sliceRows = isSoftwareGl ? 128 : 96;
-    let curY = 0;
-
-    tasks.push(() => {
-      // Dummy marker triggers Fuji progressive row-slicing right after geometry mounts
-      const stepFuji = () => {
-        if (worldDisposed) return;
-        const endY = Math.min(fullH, curY + sliceRows);
-        fillFujiRows(colImg.data, bumpImg.data, fullW, fullH, trig.cosArr, trig.sinArr, trig.fwArr, trig.sa11Arr, curY, endY);
-        curY = endY;
-        if (curY < fullH) {
-          progressiveTimer = window.setTimeout(stepFuji, 8);
-          return;
-        }
-        cCtx.putImageData(colImg, 0, 0);
-        bCtx.putImageData(bumpImg, 0, 0);
-        const hiCol = new THREE.CanvasTexture(cCol);
-        hiCol.colorSpace = THREE.SRGBColorSpace;
-        hiCol.wrapS = THREE.RepeatWrapping;
-        hiCol.wrapT = THREE.ClampToEdgeWrapping;
-        hiCol.anisotropy = 8;
-
-        const hiBump = new THREE.CanvasTexture(cBump);
-        hiBump.wrapS = THREE.RepeatWrapping;
-        hiBump.wrapT = THREE.ClampToEdgeWrapping;
-        hiBump.anisotropy = 8;
-
-        const oldCol = snowCapMat.map;
-        const oldBump = snowCapMat.bumpMap;
-        snowCapMat.map = hiCol;
-        snowCapMat.bumpMap = hiBump;
-        snowCapMat.needsUpdate = true;
-        disposables.push(hiCol, hiBump);
-        oldCol?.dispose();
-        oldBump?.dispose();
-        onComplete?.();
-      };
-      stepFuji();
-    });
-
+    const tasks = getProgressiveTasks();
     let ti = 0;
     const runNext = () => {
-      if (worldDisposed || ti >= tasks.length) return;
-      const fn = tasks[ti++];
-      fn();
+      if (worldDisposed) return;
       if (ti < tasks.length) {
+        tasks[ti++].run();
         progressiveTimer = window.setTimeout(runNext, 12);
+      } else {
+        onComplete?.();
       }
     };
     progressiveTimer = window.setTimeout(runNext, 12);
   };
+
+  let lastWet = -1;
+  let lastNight = -1;
 
   return {
     group,
@@ -2181,18 +2317,24 @@ export function buildFujiWorld(
     lanternGlowMat,
     lampLights,
     reflectorObject,
+    lakeCenter,
     sampleTrackAtDistance,
     findClosestTrackPoint,
     terrainHeightAt,
+    sampleRoadSurface,
     setRoadWetness: (wet: number) => {
       const w = Math.max(0, Math.min(1, wet));
-      asphaltMat.roughness = 0.78 - w * 0.52;
+      if (Math.abs(w - lastWet) < 0.005) return;
+      lastWet = w;
+      asphaltMat.roughness = 0.80 - w * 0.54;
       asphaltMat.clearcoat = w * 0.88;
       asphaltMat.clearcoatRoughness = 0.22 - w * 0.14;
-      asphaltMat.envMapIntensity = 0.9 + w * 1.15;
+      asphaltMat.envMapIntensity = 0.78 + w * 1.15;
     },
     setNightFactor: (night: number) => {
       const n = Math.max(0, Math.min(1, night));
+      if (Math.abs(n - lastNight) < 0.005) return;
+      lastNight = n;
       lampBulbMat.emissiveIntensity = 0.2 + n * 3.4;
       lanternGlowMat.emissiveIntensity = 0.25 + n * 3.0;
       houseWindowMat.emissiveIntensity = 0.1 + n * 2.4;
@@ -2210,6 +2352,7 @@ export function buildFujiWorld(
       textures.waterRippleMap.offset.x = (elapsed * 0.012) % 1;
       textures.waterRippleMap.offset.y = (elapsed * 0.004) % 1;
     },
+    getProgressiveTasks,
     startProgressiveLoading,
     dispose: () => {
       worldDisposed = true;

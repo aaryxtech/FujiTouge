@@ -144,16 +144,15 @@ export function createProceduralTextures(
     all.push(t);
     return t;
   };
-  const aniso = Math.min(Math.max(maxAnisotropy, 1), 16);
+  const aniso = Math.min(Math.max(maxAnisotropy, 1), 8);
   const isSoft = Boolean(options.isSoftwareGl);
   const isMob = Boolean(options.isMobile);
   const maxTex = options.maxTextureSize ?? 4096;
   const highDesktop = !isSoft && !isMob && maxTex >= 4096;
 
-  // Resolution tiering: real 4096×4096 flagship metallic paint flake albedo on capable desktop GPUs,
-  // 2048/1024 detail maps for major car surfaces, safe scaled sizes on mobile & software WebGL.
-  const PAINT_SIZE = highDesktop ? 4096 : !isSoft && maxTex >= 2048 ? 2048 : 1024;
-  const DETAIL_SIZE = highDesktop ? 1024 : 512;
+  // Balanced resolution tiering: crisp tiled PBR detail with dramatically faster startup & lower VRAM
+  const PAINT_SIZE = highDesktop ? 1024 : 512;
+  const DETAIL_SIZE = isSoft ? 256 : 512;
   const SMALL_NORMAL = isSoft ? 256 : 512;
 
   // Fast tangent-space Sobel normal-map converter operating on raw RGBA bytes (no modulo in interior loop!)
@@ -285,7 +284,7 @@ export function createProceduralTextures(
   pAlbCtx.fillStyle = depthGrad;
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const paintAlbedoMap = reg(
-    configureTexture(new THREE.CanvasTexture(pAlbC), aniso, true, 2, 2),
+    configureTexture(new THREE.CanvasTexture(pAlbC), aniso, true, highDesktop ? 8 : 4, highDesktop ? 8 : 4),
   );
 
   // Direct ImageData metallic flake height -> normal (zero Canvas 2D state overhead!)
@@ -944,8 +943,8 @@ export function createProceduralTextures(
   const taillightLensMap = reg(configureTexture(new THREE.CanvasTexture(tlC), aniso, true, 1, 1, THREE.ClampToEdgeWrapping));
   const taillightLensNormal = heightToNormal(tlH, 1.4, 1, 1, THREE.ClampToEdgeWrapping);
 
-  // 9. Photorealistic 1024×1024 Japanese Paved Asphalt (direct ImageData crushed-stone aggregate — 30× faster!)
-  const AS = 1024;
+  // 9. Photorealistic 512×512 Japanese Paved Asphalt (direct ImageData crushed-stone aggregate — crisp & fast!)
+  const AS = 512;
   const [aC, aCtx] = makeCanvas(AS, AS);
   const [aR, arCtx] = makeCanvas(AS, AS);
   const [aB, abCtx] = makeCanvas(AS, AS);

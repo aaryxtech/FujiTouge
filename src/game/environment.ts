@@ -31,8 +31,8 @@ export class DynamicEnvironment {
   private nextLightningTimer = 4;
 
   private _sunDir = new THREE.Vector3();
-  private _zenithDay = new THREE.Color(0x1f5ed1);
-  private _horizonDay = new THREE.Color(0xdae7f5);
+  private _zenithDay = new THREE.Color(0x2459b0);
+  private _horizonDay = new THREE.Color(0xd6e1ee);
   private _zenithSunset = new THREE.Color(0x1d3b82);
   private _horizonSunset = new THREE.Color(0xf4cda2);
   private _zenithDawn = new THREE.Color(0x2862d4);
@@ -182,32 +182,32 @@ export class DynamicEnvironment {
 
     // 2. Natural Outdoor AAA Lighting Rig (Key Shadow Caster + Sky/Ground Bounce + Atmospheric Rim)
     const isMobileEnv = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(window.innerWidth, window.innerHeight) < 640;
-    const shadowRes = isSoftwareGl || isMobileEnv ? 2048 : 4096;
-    this.sunLight = new THREE.DirectionalLight(0xfff0d4, 2.5);
+    const shadowRes = isSoftwareGl || isMobileEnv ? 1024 : 2048;
+    this.sunLight = new THREE.DirectionalLight(0xfff2dc, 2.45);
     this.sunLight.castShadow = !isSoftwareGl;
     this.sunLight.shadow.mapSize.width = shadowRes;
     this.sunLight.shadow.mapSize.height = shadowRes;
     this.sunLight.shadow.camera.near = 6;
     this.sunLight.shadow.camera.far = 260;
-    const d = 48;
+    const d = 46;
     this.sunLight.shadow.camera.left = -d;
     this.sunLight.shadow.camera.right = d;
     this.sunLight.shadow.camera.top = d;
     this.sunLight.shadow.camera.bottom = -d;
-    this.sunLight.shadow.bias = -0.0003;
-    this.sunLight.shadow.normalBias = 0.022;
+    this.sunLight.shadow.bias = -0.00025;
+    this.sunLight.shadow.normalBias = 0.020;
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa3c4f5, 0x3f3c32, 0.92);
+    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x443b30, 0.86);
     scene.add(this.hemiLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x88b0ec, 0.58);
+    this.rimLight = new THREE.DirectionalLight(0x82ace3, 0.42);
     this.rimLight.position.set(110, 75, 150);
     scene.add(this.rimLight);
 
-    // 3. Subtle Aerial Perspective Exponential Fog (light enough to keep massive Fuji crystal crisp!)
-    this.fog = new THREE.FogExp2(0xd8e0ef, 0.00018);
+    // 3. Subtle Aerial Perspective Exponential Fog (crisp natural depth without haze wash)
+    this.fog = new THREE.FogExp2(0xd2dceb, 0.00016);
     scene.fog = this.fog;
     scene.background = this.fog.color;
   }
@@ -297,7 +297,7 @@ export class DynamicEnvironment {
 
     // Weather atmosphere tint (kept crisp around trees & massive Fuji!)
     let cloudCover = 0.22;
-    let fogDensity = 0.00014;
+    let fogDensity = 0.00016;
     if (w === 'mist') {
       cloudCover = 0.42;
       fogDensity = 0.00058;
@@ -347,20 +347,20 @@ export class DynamicEnvironment {
     }
     this.sunLight.color.copy(this._sunColor);
     const weatherDim = w === 'storm' ? 0.35 : w === 'rain' ? 0.55 : w === 'snow' ? 0.65 : 1.0;
-    const baseIntensity = THREE.MathUtils.lerp(2.75, 0.72, nightF) * weatherDim;
+    const baseIntensity = THREE.MathUtils.lerp(2.45, 0.68, nightF) * weatherDim;
     this.sunLight.intensity = baseIntensity + this.state.lightningFlash * 3.8;
 
     this.hemiLight.color.copy(this._curZenith).lerp(this._curHorizon, 0.55);
-    this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x3b352c);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.95, 0.42, nightF) + this.state.lightningFlash * 1.4;
+    this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x443b30);
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.86, 0.40, nightF) + this.state.lightningFlash * 1.4;
 
-    this.rimLight.color.setHex(nightF > 0.5 ? 0x5278b8 : 0x8bb6f2);
-    this.rimLight.intensity = THREE.MathUtils.lerp(0.65, 0.38, nightF);
+    this.rimLight.color.setHex(nightF > 0.5 ? 0x5278b8 : 0x82ace3);
+    this.rimLight.intensity = THREE.MathUtils.lerp(0.42, 0.30, nightF);
 
-    // Soft atmospheric perspective fog tinted slightly cooler cobalt-blue in clear daylight (matches real Fuji depth!)
+    // Clean aerial perspective fog preserving mid-ground mountain depth & Fuji clarity
     this._fogColor.copy(this._curHorizon);
     if (nightF < 0.35 && w === 'clear') {
-      this._fogColor.lerp(new THREE.Color(0x9ab0db), 0.30);
+      this._fogColor.lerp(new THREE.Color(0x9eb3d6), 0.22);
     }
     this._fogColor.offsetHSL(0, 0, this.state.lightningFlash * 0.25);
     this.fog.color.copy(this._fogColor);
