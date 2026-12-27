@@ -112,12 +112,29 @@ export class CarAudioEngine {
 
   // Internal smoothed state for click-free accelerator/deceleration transitions
   private smoothThrottle = 0;
+  private lastAudioUpdateMs = 0;
+  // Cached target values per AudioParam (NaN forces reschedule after init/pause/reset)
+  private pCache = new Float64Array(32).fill(NaN);
 
   // Cooldown timestamps (ms via performance.now)
   private lastShiftUpMs = -1000;
   private lastShiftDownMs = -1000;
   private lastPopMs = -1000;
   private lastBovMs = -1000;
+
+  private setParam(
+    param: AudioParam | undefined,
+    id: number,
+    value: number,
+    now: number,
+    tc: number,
+    eps: number,
+  ) {
+    if (!param) return;
+    if (Math.abs(value - this.pCache[id]) <= eps) return;
+    this.pCache[id] = value;
+    param.setTargetAtTime(value, now, tc);
+  }
 
   public unlock() {
     if (this.initialized) {
@@ -444,6 +461,7 @@ export class CarAudioEngine {
     this.roadGain?.gain.setTargetAtTime(0, now, 0.06);
     this.windGain?.gain.setTargetAtTime(0, now, 0.06);
     this.rainGain?.gain.setTargetAtTime(0, now, 0.08);
+    this.pCache.fill(NaN);
   }
 
   public setPaused(paused: boolean) {
@@ -476,6 +494,8 @@ export class CarAudioEngine {
     this.roadGain?.gain.setTargetAtTime(0, now, 0.04);
     this.windGain?.gain.setTargetAtTime(0, now, 0.04);
     this.turboAirGain?.gain.setTargetAtTime(0, now, 0.04);
+    this.pCache.fill(NaN);
+    this.lastAudioUpdateMs = 0;
   }
 
   public update(params: AudioUpdateParams) {
@@ -493,13 +513,19 @@ export class CarAudioEngine {
     if (this.lastPaused && this.ctx.state === 'suspended') {
       this.ctx.resume().catch(() => {});
     }
+    const wasPaused = this.lastPaused;
     this.lastPaused = false;
+
+    const nowMs = performance.now();
+    if (!wasPaused && nowMs - this.lastAudioUpdateMs < 32) return;
+    const elapsedDt = wasPaused || this.lastAudioUpdateMs === 0 ? 1 / 60 : Math.min(0.1, (nowMs - this.lastAudioUpdateMs) / 1000);
+    this.lastAudioUpdateMs = nowMs;
 
     const rpm = Math.max(780, Math.min(7600, params.rpm));
     const rawThrottle = Math.max(0, Math.min(1, params.throttle));
-    // Smooth throttle envelope so partial/full press & release feel organic
-    const throttleRate = rawThrottle > this.smoothThrottle ? 0.24 : 0.18;
-    this.smoothThrottle += (rawThrottle - this.smoothThrottle) * throttleRate;
+    // Smooth dt-independent throttle envelope so partial/full press & release feel organic at any refresh rate
+    const throttleRate = rawThrottle > this.smoothThrottle ? 16.5 : 12.0;
+    this.smoothThrottle += (rawThrottle - this.smoothThrottle) * (1 - Math.exp(-throttleRate * elapsedDt));
     const throttle = this.smoothThrottle;
 
     const boost = Math.max(0, Math.min(1, params.boost));
@@ -513,12 +539,12 @@ export class CarAudioEngine {
     const fFire = Math.max(38, (rpm / 60) * 3.0);
     const rpmNorm = Math.max(0, Math.min(1, (rpm - 850) / 6350));
 
-    // Silky frequency inertia (zero stepped/zipper artifacts)
-    this.oscCrankSub?.frequency.setTargetAtTime(fFire * 0.5, now, 0.032);
-    this.oscLowCore?.frequency.setTargetAtTime(fFire, now, 0.032);
-    this.oscMidCore?.frequency.setTargetAtTime(fFire, now, 0.032);
-    this.oscMidBody?.frequency.setTargetAtTime(fFire * 1.5, now, 0.032);
-    this.oscHighCore?.frequency.setTargetAtTime(fFire, now, 0.032);
+    // Silky frequency inertia (zero stepped/zipper artifacts) with delta-gated scheduling
+    this.setParam(this.oscCrankSub?.frequency, 0, fFire * 0.5, now, 0.032, 0.35);
+    this.setParam(this.oscLowCore?.frequency, 1, fFire, now, 0.032, 0.5);
+    this.setParam(this.oscMidCore?.frequency, 2, fFire, now, 0.032, 0.5);
+    this.setParam(this.oscMidBody?.frequency, 3, fFire * 1.5, now, 0.032, 0.5);
+    this.setParam(this.oscHighCore?.frequency, 4, fFire, now, 0.032, 0.5);
 
     // Smooth overlapping RPM zone crossfades
     const lowW = Math.max(0.06, 1 - Math.max(0, Math.min(1, (rpm - 2000) / 2400)));
@@ -528,10 +554,10 @@ export class CarAudioEngine {
     const highW = Math.max(0, Math.min(1, (rpm - 3400) / 2400));
 
     const loadWarmth = 0.72 + throttle * 0.28;
-    this.layerLowGain?.gain.setTargetAtTime(lowW * 0.62 * loadWarmth, now, 0.055);
-    this.layerMidGain?.gain.setTargetAtTime(midW * (0.50 + throttle * 0.22), now, 0.055);
-    this.layerHighGain?.gain.setTargetAtTime(highW * (0.44 + throttle * 0.30), now, 0.055);
-    this.gainCrankSub?.gain.setTargetAtTime(0.26 + throttle * 0.07, now, 0.055);
+    this.setParam(this.layerLowGain?.gain, 5, lowW * 0.62 * loadWarmth, now, 0.055, 0.002);
+    this.setParam(this.layerMidGain?.gain, 6, midW * (0.50 + throttle * 0.22), now, 0.055, 0.002);
+    this.setParam(this.layerHighGain?.gain, 7, highW * (0.44 + throttle * 0.30), now, 0.055, 0.002);
+    this.setParam(this.gainCrankSub?.gain, 8, 0.26 + throttle * 0.07, now, 0.055, 0.002);
 
     // Accelerator-driven dynamic range:
     // Soft quiet idle (~0.046) -> light cruise (~0.09-0.14) -> energetic redline (~0.235)
@@ -541,28 +567,28 @@ export class CarAudioEngine {
     const brakeDuck = 1 - brakeAmt * 0.22;
     const rpmEnergy = Math.pow(rpmNorm, 0.85) * (0.36 + throttle * 0.64);
     const engMaster = (0.046 + rpmEnergy * 0.125 + throttle * 0.068) * brakeDuck * camEngScale;
-    this.engPreGain?.gain.setTargetAtTime(engMaster, now, throttle > 0.05 ? 0.06 : 0.10);
+    this.setParam(this.engPreGain?.gain, 9, engMaster, now, throttle > 0.05 ? 0.06 : 0.10, 0.0015);
 
     // Controlled low-to-mid tonal filter (warm ~210 Hz at idle, up to smooth ~1480 Hz at full redline)
     const cutoffBase = isCockpit ? 185 : 210;
     const cutoffSpan = isCockpit ? 980 : 1270;
     const engCutoff = cutoffBase + Math.pow(rpmNorm, 0.9) * cutoffSpan * (0.38 + throttle * 0.62);
-    this.engLowpass?.frequency.setTargetAtTime(engCutoff, now, throttle > 0.05 ? 0.06 : 0.10);
-    this.engWarmFilter?.frequency.setTargetAtTime(isCockpit ? 1650 : 2100, now, 0.08);
-    this.engFormantLow?.frequency.setTargetAtTime(145 + rpmNorm * 65, now, 0.07);
-    this.engFormantMid?.frequency.setTargetAtTime(320 + rpmNorm * 300, now, 0.07);
+    this.setParam(this.engLowpass?.frequency, 10, engCutoff, now, throttle > 0.05 ? 0.06 : 0.10, 2.0);
+    this.setParam(this.engWarmFilter?.frequency, 11, isCockpit ? 1650 : 2100, now, 0.08, 2.0);
+    this.setParam(this.engFormantLow?.frequency, 12, 145 + rpmNorm * 65, now, 0.07, 1.0);
+    this.setParam(this.engFormantMid?.frequency, 13, 320 + rpmNorm * 300, now, 0.07, 1.5);
 
     // Throttle-gated intake air breath (silent at stationary idle, smooth swell on acceleration)
     const intakeGate = throttle > 0.03 ? (throttle - 0.03) / 0.97 : 0;
     const intakeVol = intakeGate * (0.014 + rpmNorm * 0.022) * (isHood ? 1.2 : isCockpit ? 1.05 : 0.85);
-    this.intakeFilter?.frequency.setTargetAtTime(240 + rpmNorm * 620 + throttle * 180, now, 0.06);
-    this.intakeGain?.gain.setTargetAtTime(intakeVol, now, 0.07);
+    this.setParam(this.intakeFilter?.frequency, 14, 240 + rpmNorm * 620 + throttle * 180, now, 0.06, 2.0);
+    this.setParam(this.intakeGain?.gain, 15, intakeVol, now, 0.07, 0.0008);
 
     // Subtle aerodynamic twin-turbo airflow (only on boost > 0.15, zero high-pitched whine)
     const spool = Math.max(0, boost - 0.15) * (throttle > 0.1 ? 1 : 0.35);
     const turboAirVol = spool * (0.011 + rpmNorm * 0.008) * (isHood ? 1.15 : isCockpit ? 0.8 : 1.0);
-    this.turboAirFilter?.frequency.setTargetAtTime(1180 + boost * 780 + rpmNorm * 260, now, 0.08);
-    this.turboAirGain?.gain.setTargetAtTime(turboAirVol, now, 0.08);
+    this.setParam(this.turboAirFilter?.frequency, 16, 1180 + boost * 780 + rpmNorm * 260, now, 0.08, 3.0);
+    this.setParam(this.turboAirGain?.gain, 17, turboAirVol, now, 0.08, 0.0006);
 
     // === 2. REAL-SLIP TYRE SQUEAL (GATED TO ACTUAL SLIP ONLY) ===
     const isWet = params.weather === 'rain' || params.weather === 'storm';
@@ -578,28 +604,34 @@ export class CarAudioEngine {
       (isGravel ? 0.18 : isWet ? 0.42 : 1.0) *
       (isCockpit ? 0.72 : 1.0);
 
-    this.tireScrubFilter?.frequency.setTargetAtTime(
+    this.setParam(
+      this.tireScrubFilter?.frequency,
+      18,
       isGravel ? 360 + slip * 150 : 440 + speedFactor * 160,
       now,
       0.07,
+      2.0,
     );
-    this.tireScrubGain?.gain.setTargetAtTime(scrubVol, now, slipActive ? 0.06 : 0.09);
+    this.setParam(this.tireScrubGain?.gain, 19, scrubVol, now, slipActive ? 0.06 : 0.09, 0.001);
 
-    this.tireSquealFilter?.frequency.setTargetAtTime(
+    this.setParam(
+      this.tireSquealFilter?.frequency,
+      20,
       isWet ? 920 : 1240 + slip * 260 + speedFactor * 140,
       now,
       0.07,
+      3.0,
     );
-    this.tireSquealFilter?.Q.setTargetAtTime(isWet ? 1.5 : 3.8, now, 0.07);
-    this.tireSquealGain?.gain.setTargetAtTime(squealVol, now, slipActive ? 0.06 : 0.09);
+    this.setParam(this.tireSquealFilter?.Q, 21, isWet ? 1.5 : 3.8, now, 0.07, 0.05);
+    this.setParam(this.tireSquealGain?.gain, 22, squealVol, now, slipActive ? 0.06 : 0.09, 0.001);
 
     // === 3. PROGRESSIVE BRAKE PAD / ROTOR FRICTION ===
     const brakingMoving = (params.isBraking || brakeAmt > 0.08) && speedMps > 2.2;
     const brakeVol = brakingMoving
       ? Math.min(0.026, brakeAmt * (0.006 + Math.min(1, speedMps / 42) * 0.020)) * (isCockpit ? 0.7 : 1.0)
       : 0;
-    this.brakeFilter?.frequency.setTargetAtTime(360 + Math.min(280, speedMps * 6) + brakeAmt * 100, now, 0.06);
-    this.brakeGain?.gain.setTargetAtTime(brakeVol, now, brakingMoving ? 0.05 : 0.08);
+    this.setParam(this.brakeFilter?.frequency, 23, 360 + Math.min(280, speedMps * 6) + brakeAmt * 100, now, 0.06, 2.0);
+    this.setParam(this.brakeGain?.gain, 24, brakeVol, now, brakingMoving ? 0.05 : 0.08, 0.0008);
 
     // === 4. BALANCED ASPHALT ROAD ROLLING & AERODYNAMIC WIND ===
     const spdNorm = Math.min(1, speedMps / 75);
@@ -608,23 +640,26 @@ export class CarAudioEngine {
       speedMps > 1.2
         ? Math.min(0.052, (0.006 + spdNorm * 0.036) * surfaceMult) * (isCockpit ? 0.78 : 1.0)
         : 0;
-    this.roadFilter?.frequency.setTargetAtTime(
+    this.setParam(
+      this.roadFilter?.frequency,
+      25,
       (params.surface === 'curb' ? 320 : params.surface === 'gravel' ? 420 : 185) + spdNorm * 175,
       now,
       0.09,
+      1.5,
     );
-    this.roadGain?.gain.setTargetAtTime(roadVol, now, 0.09);
+    this.setParam(this.roadGain?.gain, 26, roadVol, now, 0.09, 0.001);
 
     // Wind scales gently with v^2, remaining cleanly underneath the engine
     const windVol = spdNorm * spdNorm * 0.068 * (isCockpit ? 0.62 : isHood ? 1.08 : 1.0);
-    this.windFilter?.frequency.setTargetAtTime(220 + spdNorm * 460, now, 0.09);
-    this.windGain?.gain.setTargetAtTime(windVol, now, 0.09);
+    this.setParam(this.windFilter?.frequency, 27, 220 + spdNorm * 460, now, 0.09, 2.0);
+    this.setParam(this.windGain?.gain, 28, windVol, now, 0.09, 0.001);
 
     // === 5. WEATHER AMBIENCE ===
     const rainTarget =
       params.weather === 'storm' ? 0.068 : params.weather === 'rain' ? 0.042 : params.weather === 'mist' ? 0.006 : 0;
-    this.rainFilter?.frequency.setTargetAtTime(params.weather === 'storm' ? 680 : 960, now, 0.25);
-    this.rainGain?.gain.setTargetAtTime(rainTarget * (isCockpit ? 0.7 : 1.0), now, 0.25);
+    this.setParam(this.rainFilter?.frequency, 29, params.weather === 'storm' ? 680 : 960, now, 0.25, 2.0);
+    this.setParam(this.rainGain?.gain, 30, rainTarget * (isCockpit ? 0.7 : 1.0), now, 0.25, 0.001);
   }
 
   public playBlowOff() {

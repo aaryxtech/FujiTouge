@@ -119,7 +119,7 @@ export function buildFujiWorld(
   const worldAniso = Math.min(Math.max(maxAnisotropy, 1), isMobile ? 8 : 16);
   const disposables: { dispose: () => void }[] = [];
   const smallDetailObjects: THREE.Object3D[] = [];
-  const shadowChunks: { mesh: THREE.InstancedMesh; cx: number; cz: number; r: number }[] = [];
+  const shadowChunks: { mesh: THREE.InstancedMesh; minX: number; maxX: number; minZ: number; maxZ: number }[] = [];
   let lastShadowCheckX = Infinity;
   let lastShadowCheckZ = Infinity;
 
@@ -161,18 +161,43 @@ export function buildFujiWorld(
 
     const tmpMat = new THREE.Matrix4();
     const tmpCol = new THREE.Color();
+    // Estimate horizontal instance extent from geometry bounding box so shadow AABBs cover canopies accurately
+    if (!srcInst.geometry.boundingBox) srcInst.geometry.computeBoundingBox();
+    const gBox = srcInst.geometry.boundingBox;
+    const basePadXZ = gBox
+      ? Math.max(Math.abs(gBox.min.x), Math.abs(gBox.max.x), Math.abs(gBox.min.z), Math.abs(gBox.max.z))
+      : 4;
+
     for (const indices of buckets.values()) {
       const n = indices.length;
       const chunk = new THREE.InstancedMesh(srcInst.geometry, srcInst.material, n);
       chunk.receiveShadow = srcInst.receiveShadow;
       chunk.castShadow = false; // Enabled dynamically only when overlapping sun shadow frustum
+      chunk.matrixAutoUpdate = false;
+      chunk.updateMatrix();
       if (allowShadow && srcInst.customDepthMaterial) {
         chunk.customDepthMaterial = srcInst.customDepthMaterial;
       }
+      let minX = Infinity;
+      let maxX = -Infinity;
+      let minZ = Infinity;
+      let maxZ = -Infinity;
       for (let j = 0; j < n; j++) {
         const srcIdx = indices[j];
-        tmpMat.fromArray(matArr, srcIdx * 16);
+        const mOff = srcIdx * 16;
+        tmpMat.fromArray(matArr, mOff);
         chunk.setMatrixAt(j, tmpMat);
+        if (allowShadow) {
+          const x = matArr[mOff + 12];
+          const z = matArr[mOff + 14];
+          const sx = Math.hypot(matArr[mOff], matArr[mOff + 1], matArr[mOff + 2]);
+          const sz = Math.hypot(matArr[mOff + 8], matArr[mOff + 9], matArr[mOff + 10]);
+          const pad = Math.min(14, basePadXZ * Math.max(sx, sz));
+          if (x - pad < minX) minX = x - pad;
+          if (x + pad > maxX) maxX = x + pad;
+          if (z - pad < minZ) minZ = z - pad;
+          if (z + pad > maxZ) maxZ = z + pad;
+        }
         if (colArr) {
           tmpCol.setRGB(colArr[srcIdx * 3], colArr[srcIdx * 3 + 1], colArr[srcIdx * 3 + 2]);
           chunk.setColorAt(j, tmpCol);
@@ -182,14 +207,10 @@ export function buildFujiWorld(
       if (chunk.instanceColor) chunk.instanceColor.needsUpdate = true;
       chunk.computeBoundingSphere();
       group.add(chunk);
+      disposables.push(chunk);
       if (isSmallDetail) smallDetailObjects.push(chunk);
-      if (allowShadow && chunk.boundingSphere) {
-        shadowChunks.push({
-          mesh: chunk,
-          cx: chunk.boundingSphere.center.x,
-          cz: chunk.boundingSphere.center.z,
-          r: chunk.boundingSphere.radius,
-        });
+      if (allowShadow) {
+        shadowChunks.push({ mesh: chunk, minX, maxX, minZ, maxZ });
       }
     }
     lastShadowCheckX = Infinity;
@@ -199,16 +220,18 @@ export function buildFujiWorld(
     if (isSoftwareGl || shadowChunks.length === 0) return;
     const mdx = carPos.x - lastShadowCheckX;
     const mdz = carPos.z - lastShadowCheckZ;
-    if (!force && mdx * mdx + mdz * mdz < 25) return; // Only re-evaluate every ~5m moved
+    if (!force && mdx * mdx + mdz * mdz < 16) return; // Re-evaluate every ~4m moved
     lastShadowCheckX = carPos.x;
     lastShadowCheckZ = carPos.z;
-    const shadowPad = isMobile ? 64 : 60;
+    // Matches the ±38m sun shadow frustum plus headroom for long low-angle mountain shadows
+    const shadowPad = isMobile ? 52 : 50;
+    const qMinX = carPos.x - shadowPad;
+    const qMaxX = carPos.x + shadowPad;
+    const qMinZ = carPos.z - shadowPad;
+    const qMaxZ = carPos.z + shadowPad;
     for (let i = 0; i < shadowChunks.length; i++) {
       const c = shadowChunks[i];
-      const dx = c.cx - carPos.x;
-      const dz = c.cz - carPos.z;
-      const maxD = c.r + shadowPad;
-      c.mesh.castShadow = dx * dx + dz * dz <= maxD * maxD;
+      c.mesh.castShadow = qMaxX >= c.minX && qMinX <= c.maxX && qMaxZ >= c.minZ && qMinZ <= c.maxZ;
     }
   };
 
@@ -2891,7 +2914,7 @@ export function buildFujiWorld(
         im.count = heroCounts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 180, !isSoftwareGl);
+        addChunkedInstanced(im, 220, !isSoftwareGl);
       }
     }
     for (let v = 0; v < farCedarVars.length; v++) {
@@ -2899,7 +2922,7 @@ export function buildFujiWorld(
         im.count = farCounts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 260, false);
+        addChunkedInstanced(im, 520, false);
       }
     }
   }; // end buildCedarForest
@@ -3160,7 +3183,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 180, !isSoftwareGl);
+        addChunkedInstanced(im, 220, !isSoftwareGl);
       }
     }
   }; // end buildPineAndSakura
@@ -3435,7 +3458,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 180, !isSoftwareGl);
+        addChunkedInstanced(im, 220, !isSoftwareGl);
       }
     }
 
@@ -3628,7 +3651,7 @@ export function buildFujiWorld(
         im.count = oakCounts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 180, !isSoftwareGl);
+        addChunkedInstanced(im, 220, !isSoftwareGl);
       }
     }
 
@@ -3680,7 +3703,7 @@ export function buildFujiWorld(
       im.count = shCounts[v];
       im.instanceMatrix.needsUpdate = true;
       if (im.instanceColor) im.instanceColor.needsUpdate = true;
-      addChunkedInstanced(im, 200, false, true);
+      addChunkedInstanced(im, 380, false, true);
     }
   }; // end buildBroadleafAndShrubs
 
@@ -3716,7 +3739,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 260, false);
+        addChunkedInstanced(im, 520, false);
       }
     }
   }; // end buildShorelineTrees
@@ -3923,7 +3946,7 @@ export function buildFujiWorld(
         im.count = counts[v];
         im.instanceMatrix.needsUpdate = true;
         if (im.instanceColor) im.instanceColor.needsUpdate = true;
-        addChunkedInstanced(im, 180, !isSoftwareGl);
+        addChunkedInstanced(im, 220, !isSoftwareGl);
       }
     }
   }; // end buildSakuraAndUnderbrush
@@ -3994,7 +4017,7 @@ export function buildFujiWorld(
   grassInst.count = gPlaced;
   grassInst.instanceMatrix.needsUpdate = true;
   if (grassInst.instanceColor) grassInst.instanceColor.needsUpdate = true;
-  addChunkedInstanced(grassInst, 180, false, true);
+  addChunkedInstanced(grassInst, 380, false, true);
 
   // 8f. Multi-Variant Weathered Basalt / Granite Rock Outcrops & Geological Talus Clusters
   const makeSculptedRockGeo = (seed: number, stretchY: number, flatLedge: number): THREE.BufferGeometry => {
@@ -4096,7 +4119,7 @@ export function buildFujiWorld(
     const im = rockInsts[v];
     im.count = rockVariantCounts[v];
     im.instanceMatrix.needsUpdate = true;
-    addChunkedInstanced(im, 200, false);
+    addChunkedInstanced(im, 520, false);
   }
 
   // 8g. Arching 3D Forest Fern Clumps nestled beside mossy roadside rocks & shady banks!
@@ -4156,7 +4179,7 @@ export function buildFujiWorld(
   fernInst.count = fernPlaced;
   fernInst.instanceMatrix.needsUpdate = true;
   if (fernInst.instanceColor) fernInst.instanceColor.needsUpdate = true;
-  addChunkedInstanced(fernInst, 180, false, true);
+  addChunkedInstanced(fernInst, 380, false, true);
 
   // 8h. Authentic Japanese Roadside Signage (Curve Chevrons, Speed 60 Discs & Route 139 Mt. Fuji Signs!)
   const signPoleMat = regMat(

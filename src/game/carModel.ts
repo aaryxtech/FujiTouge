@@ -3421,6 +3421,11 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   batchStaticContainer(chassis);
 
   let currentHeadlightsOn = false;
+  let lastBraking = -1;
+  let lastReversing: boolean | null = null;
+  let lastBrakeHeat = -1;
+  let lastExhaustFlame = -1;
+  let lastWet = -1;
 
   return {
     root,
@@ -3445,6 +3450,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     setHeadlights: (on: boolean) => {
       if (currentHeadlightsOn === on) return;
       currentHeadlightsOn = on;
+      lastBraking = -1;
       headlightBeamLeft.intensity = on ? 68 : 0;
       headlightBeamRight.intensity = on ? 68 : 0;
       headlightDrlMat.emissiveIntensity = on ? 4.0 : 2.2;
@@ -3452,14 +3458,20 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
       tailLightMat.emissiveIntensity = on ? 2.4 : 1.0;
     },
     setBraking: (braking: number) => {
+      if (Math.abs(braking - lastBraking) <= 0.005) return;
+      lastBraking = braking;
       brakeLightMat.emissiveIntensity = (currentHeadlightsOn ? 1.0 : 0.45) + braking * 4.2;
       tailLightMat.emissiveIntensity = (currentHeadlightsOn ? 2.4 : 1.0) + braking * 2.2;
     },
     setReversing: (reversing: boolean) => {
+      if (lastReversing === reversing) return;
+      lastReversing = reversing;
       reverseLightMat.emissiveIntensity = reversing ? 3.6 : 0.0;
     },
     setBrakeHeat: (heat: number) => {
       const clamped = clamp(heat, 0, 1);
+      if (Math.abs(clamped - lastBrakeHeat) <= 0.005) return;
+      lastBrakeHeat = clamped;
       const intensity = clamped * 2.6;
       fl.brakeDiscMat.emissiveIntensity = intensity;
       fr.brakeDiscMat.emissiveIntensity = intensity;
@@ -3468,6 +3480,8 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     },
     setExhaustFlame: (intensity: number) => {
       const clamped = clamp(intensity, 0, 1);
+      if (Math.abs(clamped - lastExhaustFlame) <= 0.005) return;
+      lastExhaustFlame = clamped;
       flameMat.opacity = clamped * 0.62;
       const show = clamped > 0.02;
       const scale = 0.55 + clamped * 0.95;
@@ -3478,6 +3492,8 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     },
     setWetness: (wet: number) => {
       const w = clamp(wet, 0, 1);
+      if (Math.abs(w - lastWet) <= 0.005) return;
+      lastWet = w;
       for (const m of paintMaterials) {
         m.clearcoatRoughness = 0.055 - w * 0.032;
         m.envMapIntensity = 0.78 + w * 0.20;

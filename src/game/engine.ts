@@ -70,12 +70,9 @@ export class FujiGameEngine {
   private _input: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, shiftUp: false, shiftDown: false };
   private _sampleSkidY = (x: number, z: number) => this.world.sampleRoadSurface(x, z, this.physics.trackS).y;
 
-  // Silent internal adaptive resolution state (keeps frame pacing silky without sacrificing sharpness)
-  private currentDpr = 1;
+  // Fixed crisp native pixel ratio (never reallocated mid-drive to prevent GPU framebuffer stalls)
   private maxDpr = 1.5;
-  private minDpr = 1.0;
-  private avgFrameMs = 16.6;
-  private dprAdjustCooldown = 0;
+  private lastHudKey = '';
 
   private phase: GamePhase = 'title';
   private config: GameConfig = {
@@ -141,9 +138,7 @@ export class FujiGameEngine {
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
     this.renderer.toneMappingExposure = 1.13;
     this.maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobileEnv ? 1.5 : 2.0);
-    this.minDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 0.9 : 1.0;
-    this.currentDpr = this.maxDpr;
-    this.renderer.setPixelRatio(this.currentDpr);
+    this.renderer.setPixelRatio(this.maxDpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
 
@@ -309,8 +304,7 @@ export class FujiGameEngine {
     const height = this.container.clientHeight || window.innerHeight;
     if (width <= 0 || height <= 0) return;
     this.maxDpr = this.isSoftwareGl ? 1 : Math.min(window.devicePixelRatio || 1, this.isMobileEnv ? 1.5 : 2.0);
-    this.currentDpr = Math.min(this.currentDpr, this.maxDpr);
-    this.renderer.setPixelRatio(this.currentDpr);
+    this.renderer.setPixelRatio(this.maxDpr);
     this.camera.aspect = width / height;
     this.camera.updateProjectionMatrix();
     this.renderer.setSize(width, height);
@@ -711,32 +705,45 @@ export class FujiGameEngine {
     const p = this.physics;
     const b = this.world.minimapBounds;
     const span = b.maxX - b.minX;
+    const speedKmh = Math.round(p.absSpeed * 3.6);
+    const rpm = Math.round(p.rpm);
+    const driftAngleDeg = Math.round(THREE.MathUtils.radToDeg(Math.abs(p.driftAngleRad)));
+    const isDrifting = p.rearSlipIntensity > 0.18 && p.absSpeed > 3.8;
+    const distanceM = Math.round(p.trackS);
+    const topSpeedKmh = Math.round(p.topSpeedKmh);
+    const carNormX = (p.position.x - b.minX) / span;
+    const carNormY = (p.position.z - b.minZ) / span;
+    const headlightsOn = this.areHeadlightsOn();
+    const hudKey = `${speedKmh}|${rpm}|${p.gear}|${Math.round(p.throttleApplied * 20)}|${Math.round(p.brakeApplied * 20)}|${Math.round(p.boost * 50)}|${driftAngleDeg}|${isDrifting ? 1 : 0}|${p.isBraking ? 1 : 0}|${p.surface}|${distanceM}|${p.lap}|${Math.round(p.lapTimeMs / 50)}|${p.lastLapMs ?? -1}|${p.bestLapMs ?? -1}|${topSpeedKmh}|${Math.round(carNormX * 500)}|${Math.round(carNormY * 500)}|${Math.round(p.heading * 100)}|${this.env.state.activeWeather}|${Math.round(this.env.state.timeOfDay * 600)}|${headlightsOn ? 1 : 0}|${p.absActive ? 1 : 0}|${p.tcsActive ? 1 : 0}|${this.config.manualShift ? 1 : 0}`;
+    if (hudKey === this.lastHudKey) return;
+    this.lastHudKey = hudKey;
+
     this.callbacks.onHudUpdate({
-      speedKmh: Math.round(p.absSpeed * 3.6),
-      rpm: Math.round(p.rpm),
+      speedKmh,
+      rpm,
       redlineRpm: p.redlineRpm,
       gear: p.gear,
       throttle: p.throttleApplied,
       brake: p.brakeApplied,
       boost: p.boost,
-      driftAngleDeg: Math.round(THREE.MathUtils.radToDeg(Math.abs(p.driftAngleRad))),
-      isDrifting: p.rearSlipIntensity > 0.18 && p.absSpeed > 3.8,
+      driftAngleDeg,
+      isDrifting,
       isBraking: p.isBraking,
       isManual: this.config.manualShift,
       surface: p.surface,
-      distanceM: Math.round(p.trackS),
+      distanceM,
       trackLengthM: Math.round(this.world.trackLength),
       lap: p.lap,
       lapTimeMs: p.lapTimeMs,
       lastLapMs: p.lastLapMs,
       bestLapMs: p.bestLapMs,
-      topSpeedKmh: Math.round(p.topSpeedKmh),
-      carNormX: (p.position.x - b.minX) / span,
-      carNormY: (p.position.z - b.minZ) / span,
+      topSpeedKmh,
+      carNormX,
+      carNormY,
       carHeadingRad: p.heading,
       activeWeather: this.env.state.activeWeather,
       timeOfDay: this.env.state.timeOfDay,
-      headlightsOn: this.areHeadlightsOn(),
+      headlightsOn,
       absActive: p.absActive,
       tcsActive: p.tcsActive,
     });
@@ -882,33 +889,6 @@ export class FujiGameEngine {
       this._projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
       this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
       this.world.reflectorObject.visible = this._frustum.intersectsSphere(this._lakeSphere);
-    }
-
-    // Silent adaptive resolution controller (smoothly balances crispness & frame pacing with zero UI!)
-    if (!this.isSoftwareGl && this.phase === 'playing') {
-      const frameMs = rawDt * 1000;
-      this.avgFrameMs += (Math.min(frameMs, 80) - this.avgFrameMs) * 0.06;
-      this.dprAdjustCooldown -= dt;
-      if (this.dprAdjustCooldown <= 0) {
-        const highThresh = this.isMobileEnv ? 28 : 21;
-        const lowThresh = this.isMobileEnv ? 18 : 14.5;
-        let nextDpr = this.currentDpr;
-        if (this.avgFrameMs > highThresh && this.currentDpr > this.minDpr) {
-          nextDpr = Math.max(this.minDpr, +(this.currentDpr - 0.15).toFixed(2));
-        } else if (this.avgFrameMs < lowThresh && this.currentDpr < this.maxDpr) {
-          nextDpr = Math.min(this.maxDpr, +(this.currentDpr + 0.10).toFixed(2));
-        }
-        if (nextDpr !== this.currentDpr) {
-          this.currentDpr = nextDpr;
-          this.renderer.setPixelRatio(this.currentDpr);
-          const w = this.container.clientWidth || window.innerWidth;
-          const h = this.container.clientHeight || window.innerHeight;
-          this.renderer.setSize(w, h);
-          this.dprAdjustCooldown = 1.8;
-        } else {
-          this.dprAdjustCooldown = 0.6;
-        }
-      }
     }
 
     // Emit HUD snapshot ~20Hz to keep React crisp and overhead near zero

@@ -55,6 +55,10 @@ export class ParticleSystem {
   private skidGeo: THREE.BufferGeometry;
   private skidMat: THREE.MeshBasicMaterial;
   private skidMeta: SkidSegmentMeta[] = [];
+  private skidPosDirtyMin = Infinity;
+  private skidPosDirtyMax = -1;
+  private skidColDirtyMin = Infinity;
+  private skidColDirtyMax = -1;
   private wheelTrackers: [WheelSkidTracker, WheelSkidTracker] = [
     { hasPrev: false, prevX: 0, prevZ: 0, prevLx: 0, prevLy: 0, prevLz: 0, prevRx: 0, prevRy: 0, prevRz: 0, prevAlpha: 0 },
     { hasPrev: false, prevX: 0, prevZ: 0, prevLx: 0, prevLy: 0, prevLz: 0, prevRx: 0, prevRy: 0, prevRz: 0, prevAlpha: 0 },
@@ -68,6 +72,8 @@ export class ParticleSystem {
   private smokePositions: Float32Array;
   private smokeGeo: THREE.BufferGeometry;
   private smokeMat: THREE.PointsMaterial;
+  private smokeDirtyMin = Infinity;
+  private smokeDirtyMax = -1;
 
   // Sparks pool
   private readonly SPARK_MAX = 110;
@@ -77,6 +83,15 @@ export class ParticleSystem {
   private sparkPositions: Float32Array;
   private sparkGeo: THREE.BufferGeometry;
   private sparkMat: THREE.PointsMaterial;
+  private sparkDirtyMin = Infinity;
+  private sparkDirtyMax = -1;
+
+  private flushAttrRange(attr: THREE.BufferAttribute, minIdx: number, maxIdx: number) {
+    if (maxIdx <= minIdx) return;
+    attr.clearUpdateRanges();
+    attr.addUpdateRange(minIdx, maxIdx - minIdx);
+    attr.needsUpdate = true;
+  }
 
   // Weather volume (follows car/camera seamlessly)
   private readonly RAIN_COUNT = 850;
@@ -359,8 +374,15 @@ export class ParticleSystem {
       col[cOff + 3] = v < 2 ? meta.alphaPrev : meta.alphaCurr;
     }
 
-    (this.skidGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-    (this.skidGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    const pStart = vBase * 3;
+    const pEnd = (vBase + 4) * 3;
+    if (pStart < this.skidPosDirtyMin) this.skidPosDirtyMin = pStart;
+    if (pEnd > this.skidPosDirtyMax) this.skidPosDirtyMax = pEnd;
+
+    const cStart = vBase * 4;
+    const cEnd = (vBase + 4) * 4;
+    if (cStart < this.skidColDirtyMin) this.skidColDirtyMin = cStart;
+    if (cEnd > this.skidColDirtyMax) this.skidColDirtyMax = cEnd;
 
     tracker.prevX = wx;
     tracker.prevZ = wz;
@@ -408,8 +430,6 @@ export class ParticleSystem {
   public update(dt: number, elapsed: number, focusPos: THREE.Vector3, weather: ActiveWeather, surface: 'asphalt' | 'curb' | 'gravel' = 'asphalt') {
     // Update & fade Skid Marks (skip scan completely when none are active)
     if (this.activeSkidCount > 0) {
-      let skidColorDirty = false;
-      let skidPosDirty = false;
       for (let i = 0; i < this.SKID_MAX; i++) {
         const meta = this.skidMeta[i];
         if (!meta.active) continue;
@@ -422,8 +442,14 @@ export class ParticleSystem {
             this.skidPositions[(vBase + v) * 3 + 1] = -999;
             this.skidColors[(vBase + v) * 4 + 3] = 0;
           }
-          skidPosDirty = true;
-          skidColorDirty = true;
+          const pStart = vBase * 3;
+          const pEnd = (vBase + 4) * 3;
+          if (pStart < this.skidPosDirtyMin) this.skidPosDirtyMin = pStart;
+          if (pEnd > this.skidPosDirtyMax) this.skidPosDirtyMax = pEnd;
+          const cStart = vBase * 4;
+          const cEnd = (vBase + 4) * 4;
+          if (cStart < this.skidColDirtyMin) this.skidColDirtyMin = cStart;
+          if (cEnd > this.skidColDirtyMax) this.skidColDirtyMax = cEnd;
         } else if (meta.age > meta.maxAge * 0.55) {
           const t = (meta.age - meta.maxAge * 0.55) / (meta.maxAge * 0.45);
           const fade = Math.max(0, 1 - t);
@@ -431,15 +457,30 @@ export class ParticleSystem {
           this.skidColors[(vBase + 1) * 4 + 3] = meta.alphaPrev * fade;
           this.skidColors[(vBase + 2) * 4 + 3] = meta.alphaCurr * fade;
           this.skidColors[(vBase + 3) * 4 + 3] = meta.alphaCurr * fade;
-          skidColorDirty = true;
+          const cStart = vBase * 4;
+          const cEnd = (vBase + 4) * 4;
+          if (cStart < this.skidColDirtyMin) this.skidColDirtyMin = cStart;
+          if (cEnd > this.skidColDirtyMax) this.skidColDirtyMax = cEnd;
         }
       }
-      if (skidPosDirty) {
-        (this.skidGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
-      }
-      if (skidColorDirty) {
-        (this.skidGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
-      }
+    }
+    if (this.skidPosDirtyMax > this.skidPosDirtyMin) {
+      this.flushAttrRange(
+        this.skidGeo.attributes.position as THREE.BufferAttribute,
+        this.skidPosDirtyMin,
+        this.skidPosDirtyMax,
+      );
+      this.skidPosDirtyMin = Infinity;
+      this.skidPosDirtyMax = -1;
+    }
+    if (this.skidColDirtyMax > this.skidColDirtyMin) {
+      this.flushAttrRange(
+        this.skidGeo.attributes.color as THREE.BufferAttribute,
+        this.skidColDirtyMin,
+        this.skidColDirtyMax,
+      );
+      this.skidColDirtyMin = Infinity;
+      this.skidColDirtyMax = -1;
     }
 
     // Update Smoke & Dust (skip scan when pool is empty)
@@ -452,16 +493,17 @@ export class ParticleSystem {
         this.smokeMat.color.setHex(isWet ? 0xd2e4f5 : 0xeef1f6);
         this.smokeMat.opacity = isWet ? 0.24 : 0.30;
       }
-      let smokeDirty = false;
       for (let i = 0; i < this.SMOKE_MAX; i++) {
         const p = this.smokePool[i];
         if (!p.alive) continue;
-        smokeDirty = true;
+        const pOff = i * 3;
+        if (pOff < this.smokeDirtyMin) this.smokeDirtyMin = pOff;
+        if (pOff + 3 > this.smokeDirtyMax) this.smokeDirtyMax = pOff + 3;
         p.age += dt;
         if (p.age >= p.maxAge) {
           p.alive = false;
           this.activeSmokeCount--;
-          this.smokePositions[i * 3 + 1] = -999;
+          this.smokePositions[pOff + 1] = -999;
           continue;
         }
         p.x += p.vx * dt;
@@ -469,39 +511,52 @@ export class ParticleSystem {
         p.z += p.vz * dt;
         p.vx *= 1 - dt * 1.4;
         p.vz *= 1 - dt * 1.4;
-        this.smokePositions[i * 3] = p.x;
-        this.smokePositions[i * 3 + 1] = p.y;
-        this.smokePositions[i * 3 + 2] = p.z;
+        this.smokePositions[pOff] = p.x;
+        this.smokePositions[pOff + 1] = p.y;
+        this.smokePositions[pOff + 2] = p.z;
       }
-      if (smokeDirty) {
-        (this.smokeGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      if (this.smokeDirtyMax > this.smokeDirtyMin) {
+        this.flushAttrRange(
+          this.smokeGeo.attributes.position as THREE.BufferAttribute,
+          this.smokeDirtyMin,
+          this.smokeDirtyMax,
+        );
+        this.smokeDirtyMin = Infinity;
+        this.smokeDirtyMax = -1;
       }
     }
 
     // Update Sparks (skip scan when pool is empty)
     if (this.activeSparkCount > 0) {
-      let sparkDirty = false;
       for (let i = 0; i < this.SPARK_MAX; i++) {
         const p = this.sparkPool[i];
         if (!p.alive) continue;
-        sparkDirty = true;
+        const pOff = i * 3;
+        if (pOff < this.sparkDirtyMin) this.sparkDirtyMin = pOff;
+        if (pOff + 3 > this.sparkDirtyMax) this.sparkDirtyMax = pOff + 3;
         p.age += dt;
         if (p.age >= p.maxAge) {
           p.alive = false;
           this.activeSparkCount--;
-          this.sparkPositions[i * 3 + 1] = -999;
+          this.sparkPositions[pOff + 1] = -999;
           continue;
         }
         p.vy -= 18 * dt;
         p.x += p.vx * dt;
         p.y += p.vy * dt;
         p.z += p.vz * dt;
-        this.sparkPositions[i * 3] = p.x;
-        this.sparkPositions[i * 3 + 1] = p.y;
-        this.sparkPositions[i * 3 + 2] = p.z;
+        this.sparkPositions[pOff] = p.x;
+        this.sparkPositions[pOff + 1] = p.y;
+        this.sparkPositions[pOff + 2] = p.z;
       }
-      if (sparkDirty) {
-        (this.sparkGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+      if (this.sparkDirtyMax > this.sparkDirtyMin) {
+        this.flushAttrRange(
+          this.sparkGeo.attributes.position as THREE.BufferAttribute,
+          this.sparkDirtyMin,
+          this.sparkDirtyMax,
+        );
+        this.sparkDirtyMin = Infinity;
+        this.sparkDirtyMax = -1;
       }
     }
 

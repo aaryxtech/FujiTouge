@@ -268,6 +268,194 @@ const SettingToggle: React.FC<SettingToggleProps> = ({
   );
 };
 
+interface TouchControlsProps {
+  onTouchInput: (partial: { throttle?: number; brake?: number; steer?: number; handbrake?: boolean }) => void;
+  phase: GamePhase;
+}
+
+const TouchSteeringControls = React.memo<TouchControlsProps>(({ onTouchInput, phase }) => {
+  const leftSteerHeldRef = useRef(false);
+  const rightSteerHeldRef = useRef(false);
+
+  const syncTouchSteer = useCallback(() => {
+    const steer = (rightSteerHeldRef.current ? 1 : 0) - (leftSteerHeldRef.current ? 1 : 0);
+    onTouchInput({ steer });
+  }, [onTouchInput]);
+
+  useEffect(() => {
+    if (phase !== 'playing') {
+      leftSteerHeldRef.current = false;
+      rightSteerHeldRef.current = false;
+    }
+  }, [phase]);
+
+  const onLeftPress = useCallback(() => {
+    leftSteerHeldRef.current = true;
+    syncTouchSteer();
+  }, [syncTouchSteer]);
+
+  const onLeftRelease = useCallback(() => {
+    leftSteerHeldRef.current = false;
+    syncTouchSteer();
+  }, [syncTouchSteer]);
+
+  const onRightPress = useCallback(() => {
+    rightSteerHeldRef.current = true;
+    syncTouchSteer();
+  }, [syncTouchSteer]);
+
+  const onRightRelease = useCallback(() => {
+    rightSteerHeldRef.current = false;
+    syncTouchSteer();
+  }, [syncTouchSteer]);
+
+  return (
+    <div className="pointer-events-auto flex items-center gap-6 sm:gap-9 pb-1 pl-1 sm:pl-3">
+      <ControlButton
+        title="Steer Left (A / ←)"
+        ariaLabel="Steer Left"
+        onPress={onLeftPress}
+        onRelease={onLeftRelease}
+        className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center text-white/80 hover:text-white drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
+        activeClassName="!text-white !scale-[0.90] !drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]"
+      >
+        <svg viewBox="0 0 48 64" className="w-10 h-14 sm:w-12 sm:h-16" fill="none" aria-hidden="true">
+          <path
+            d="M36 8 L12 32 L36 56"
+            stroke="currentColor"
+            strokeWidth="8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </ControlButton>
+      <ControlButton
+        title="Steer Right (D / →)"
+        ariaLabel="Steer Right"
+        onPress={onRightPress}
+        onRelease={onRightRelease}
+        className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center text-white/80 hover:text-white drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
+        activeClassName="!text-white !scale-[0.90] !drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]"
+      >
+        <svg viewBox="0 0 48 64" className="w-10 h-14 sm:w-12 sm:h-16" fill="none" aria-hidden="true">
+          <path
+            d="M12 8 L36 32 L12 56"
+            stroke="currentColor"
+            strokeWidth="8"
+            strokeLinecap="round"
+            strokeLinejoin="round"
+          />
+        </svg>
+      </ControlButton>
+    </div>
+  );
+});
+
+const TouchPedalControls = React.memo<{
+  onTouchInput: (partial: { throttle?: number; brake?: number; steer?: number; handbrake?: boolean }) => void;
+}>(({ onTouchInput }) => {
+  const onHandbrakePress = useCallback(() => onTouchInput({ handbrake: true }), [onTouchInput]);
+  const onHandbrakeRelease = useCallback(() => onTouchInput({ handbrake: false }), [onTouchInput]);
+  const onBrakePress = useCallback(() => onTouchInput({ brake: 1 }), [onTouchInput]);
+  const onBrakeRelease = useCallback(() => onTouchInput({ brake: 0 }), [onTouchInput]);
+  const onGasPress = useCallback(() => onTouchInput({ throttle: 1 }), [onTouchInput]);
+  const onGasRelease = useCallback(() => onTouchInput({ throttle: 0 }), [onTouchInput]);
+
+  return (
+    <div className="pointer-events-auto flex items-end gap-3 sm:gap-5 pr-0.5 sm:pr-2">
+      {/* Left column: Handbrake (( ! )) above Brake pedal */}
+      <div className="flex flex-col items-center gap-2 sm:gap-2.5">
+        <ControlButton
+          title="Handbrake Drift (Space)"
+          ariaLabel="Drift Handbrake"
+          onPress={onHandbrakePress}
+          onRelease={onHandbrakeRelease}
+          className="w-12 h-11 sm:w-14 sm:h-12 flex items-center justify-center text-white/85 hover:text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
+          activeClassName="!text-amber-300 !scale-[0.92] !drop-shadow-[0_0_12px_rgba(245,158,11,0.9)]"
+        >
+          <svg viewBox="0 0 64 48" className="w-11 h-9 sm:w-13 sm:h-10" fill="none" aria-hidden="true">
+            <path d="M14 10 A20 20 0 0 0 14 38" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
+            <path d="M50 10 A20 20 0 0 1 50 38" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
+            <circle cx="32" cy="24" r="14" stroke="currentColor" strokeWidth="4.2" />
+            <path d="M32 16 L32 25" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
+            <circle cx="32" cy="31.5" r="2.3" fill="currentColor" />
+          </svg>
+        </ControlButton>
+
+        <ControlButton
+          title="Brake / Reverse (S / ↓)"
+          ariaLabel="Brake"
+          onPress={onBrakePress}
+          onRelease={onBrakeRelease}
+          className="w-[74px] h-[66px] sm:w-[92px] sm:h-[82px] flex items-center justify-center text-white/80 hover:text-white/95 drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
+          activeClassName="!text-red-200 !translate-y-1 !scale-[0.95] !drop-shadow-[0_0_14px_rgba(239,35,52,0.75)]"
+        >
+          <svg viewBox="0 0 100 84" className="w-full h-full" aria-hidden="true">
+            <defs>
+              <mask id="brakePedalMask">
+                <path
+                  d="M 12 8 Q 12 4 18 4 L 82 4 Q 88 4 88 8 L 96 66 Q 97 78 84 80 L 16 80 Q 3 78 4 66 Z"
+                  fill="white"
+                />
+                <rect x="16" y="16" width="68" height="9" rx="3" fill="black" />
+                <rect x="15" y="31" width="70" height="9" rx="3" fill="black" />
+                <rect x="14" y="46" width="72" height="9" rx="3" fill="black" />
+                <rect x="14" y="61" width="72" height="9" rx="3" fill="black" />
+              </mask>
+            </defs>
+            <path
+              d="M 12 8 Q 12 4 18 4 L 82 4 Q 88 4 88 8 L 96 66 Q 97 78 84 80 L 16 80 Q 3 78 4 66 Z"
+              fill="currentColor"
+              stroke="rgba(255,255,255,0.45)"
+              strokeWidth="2"
+              mask="url(#brakePedalMask)"
+            />
+          </svg>
+        </ControlButton>
+      </div>
+
+      {/* Right column: Tall perforated metal Accelerator / Gas pedal */}
+      <ControlButton
+        title="Accelerate / Gas (W / ↑)"
+        ariaLabel="Gas Accelerator"
+        onPress={onGasPress}
+        onRelease={onGasRelease}
+        className="w-[62px] h-[126px] sm:w-[78px] sm:h-[156px] flex items-center justify-center text-white/82 hover:text-white/95 drop-shadow-[0_6px_14px_rgba(0,0,0,0.48)]"
+        activeClassName="!text-white !translate-y-1 !scale-[0.96] !drop-shadow-[0_0_16px_rgba(255,255,255,0.65)]"
+      >
+        <svg viewBox="0 0 80 164" className="w-full h-full" aria-hidden="true">
+          <defs>
+            <mask id="gasPedalMask">
+              <path
+                d="M 8 10 Q 8 4 16 4 L 64 4 Q 72 4 72 10 L 66 150 Q 65 160 54 160 L 26 160 Q 15 160 14 150 Z"
+                fill="white"
+              />
+              <circle cx="27" cy="24" r="6.5" fill="black" />
+              <circle cx="53" cy="24" r="6.5" fill="black" />
+              <circle cx="27" cy="48" r="6.8" fill="black" />
+              <circle cx="53" cy="48" r="6.8" fill="black" />
+              <circle cx="28" cy="73" r="6.8" fill="black" />
+              <circle cx="52" cy="73" r="6.8" fill="black" />
+              <circle cx="29" cy="99" r="6.8" fill="black" />
+              <circle cx="51" cy="99" r="6.8" fill="black" />
+              <circle cx="30" cy="124" r="6.2" fill="black" />
+              <circle cx="50" cy="124" r="6.2" fill="black" />
+              <circle cx="40" cy="144" r="5.4" fill="black" />
+            </mask>
+          </defs>
+          <path
+            d="M 8 10 Q 8 4 16 4 L 64 4 Q 72 4 72 10 L 66 150 Q 65 160 54 160 L 26 160 Q 15 160 14 150 Z"
+            fill="currentColor"
+            stroke="rgba(255,255,255,0.45)"
+            strokeWidth="2"
+            mask="url(#gasPedalMask)"
+          />
+        </svg>
+      </ControlButton>
+    </div>
+  );
+});
+
 export const GameHud: React.FC<GameHudProps> = ({
   phase,
   hud,
@@ -285,20 +473,6 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchInput,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
-  const leftSteerHeldRef = useRef(false);
-  const rightSteerHeldRef = useRef(false);
-
-  const syncTouchSteer = useCallback(() => {
-    const steer = (rightSteerHeldRef.current ? 1 : 0) - (leftSteerHeldRef.current ? 1 : 0);
-    onTouchInput({ steer });
-  }, [onTouchInput]);
-
-  useEffect(() => {
-    if (phase !== 'playing') {
-      leftSteerHeldRef.current = false;
-      rightSteerHeldRef.current = false;
-    }
-  }, [phase]);
 
   const minimapPath = useMemo(() => {
     if (minimapPoints.length === 0) return '';
@@ -837,156 +1011,15 @@ export const GameHud: React.FC<GameHudProps> = ({
 
       {/* === BOTTOM AREA: Steering Controls (Left) + Pedals (Right) === */}
       <div className="relative flex items-end justify-between safe-bottom safe-x gap-2.5 sm:gap-4">
-        {/* Left: Clean Translucent Chevron Steering Controls (matches reference) */}
+        {/* Left: Clean Translucent Chevron Steering Controls (memoized to skip 20Hz telemetry re-renders) */}
         {config.showHandControls ? (
-          <div className="pointer-events-auto flex items-center gap-6 sm:gap-9 pb-1 pl-1 sm:pl-3">
-            <ControlButton
-              title="Steer Left (A / ←)"
-              ariaLabel="Steer Left"
-              onPress={() => {
-                leftSteerHeldRef.current = true;
-                syncTouchSteer();
-              }}
-              onRelease={() => {
-                leftSteerHeldRef.current = false;
-                syncTouchSteer();
-              }}
-              className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center text-white/80 hover:text-white drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
-              activeClassName="!text-white !scale-[0.90] !drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]"
-            >
-              <svg viewBox="0 0 48 64" className="w-10 h-14 sm:w-12 sm:h-16" fill="none" aria-hidden="true">
-                <path
-                  d="M36 8 L12 32 L36 56"
-                  stroke="currentColor"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </ControlButton>
-            <ControlButton
-              title="Steer Right (D / →)"
-              ariaLabel="Steer Right"
-              onPress={() => {
-                rightSteerHeldRef.current = true;
-                syncTouchSteer();
-              }}
-              onRelease={() => {
-                rightSteerHeldRef.current = false;
-                syncTouchSteer();
-              }}
-              className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center text-white/80 hover:text-white drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
-              activeClassName="!text-white !scale-[0.90] !drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]"
-            >
-              <svg viewBox="0 0 48 64" className="w-10 h-14 sm:w-12 sm:h-16" fill="none" aria-hidden="true">
-                <path
-                  d="M12 8 L36 32 L12 56"
-                  stroke="currentColor"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  strokeLinejoin="round"
-                />
-              </svg>
-            </ControlButton>
-          </div>
+          <TouchSteeringControls onTouchInput={onTouchInput} phase={phase} />
         ) : (
           <div />
         )}
 
-        {/* Right: Realistic Translucent Racing Pedals + Handbrake Icon (matches reference) */}
-        {config.showHandControls && (
-          <div className="pointer-events-auto flex items-end gap-3 sm:gap-5 pr-0.5 sm:pr-2">
-            {/* Left column: Handbrake (( ! )) above Brake pedal */}
-            <div className="flex flex-col items-center gap-2 sm:gap-2.5">
-              <ControlButton
-                title="Handbrake Drift (Space)"
-                ariaLabel="Drift Handbrake"
-                onPress={() => onTouchInput({ handbrake: true })}
-                onRelease={() => onTouchInput({ handbrake: false })}
-                className="w-12 h-11 sm:w-14 sm:h-12 flex items-center justify-center text-white/85 hover:text-white drop-shadow-[0_2px_8px_rgba(0,0,0,0.5)]"
-                activeClassName="!text-amber-300 !scale-[0.92] !drop-shadow-[0_0_12px_rgba(245,158,11,0.9)]"
-              >
-                <svg viewBox="0 0 64 48" className="w-11 h-9 sm:w-13 sm:h-10" fill="none" aria-hidden="true">
-                  <path d="M14 10 A20 20 0 0 0 14 38" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
-                  <path d="M50 10 A20 20 0 0 1 50 38" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
-                  <circle cx="32" cy="24" r="14" stroke="currentColor" strokeWidth="4.2" />
-                  <path d="M32 16 L32 25" stroke="currentColor" strokeWidth="4.2" strokeLinecap="round" />
-                  <circle cx="32" cy="31.5" r="2.3" fill="currentColor" />
-                </svg>
-              </ControlButton>
-
-              <ControlButton
-                title="Brake / Reverse (S / ↓)"
-                ariaLabel="Brake"
-                onPress={() => onTouchInput({ brake: 1 })}
-                onRelease={() => onTouchInput({ brake: 0 })}
-                className="w-[74px] h-[66px] sm:w-[92px] sm:h-[82px] flex items-center justify-center text-white/80 hover:text-white/95 drop-shadow-[0_4px_12px_rgba(0,0,0,0.45)]"
-                activeClassName="!text-red-200 !translate-y-1 !scale-[0.95] !drop-shadow-[0_0_14px_rgba(239,35,52,0.75)]"
-              >
-                <svg viewBox="0 0 100 84" className="w-full h-full" aria-hidden="true">
-                  <defs>
-                    <mask id="brakePedalMask">
-                      <path
-                        d="M 12 8 Q 12 4 18 4 L 82 4 Q 88 4 88 8 L 96 66 Q 97 78 84 80 L 16 80 Q 3 78 4 66 Z"
-                        fill="white"
-                      />
-                      <rect x="16" y="16" width="68" height="9" rx="3" fill="black" />
-                      <rect x="15" y="31" width="70" height="9" rx="3" fill="black" />
-                      <rect x="14" y="46" width="72" height="9" rx="3" fill="black" />
-                      <rect x="14" y="61" width="72" height="9" rx="3" fill="black" />
-                    </mask>
-                  </defs>
-                  <path
-                    d="M 12 8 Q 12 4 18 4 L 82 4 Q 88 4 88 8 L 96 66 Q 97 78 84 80 L 16 80 Q 3 78 4 66 Z"
-                    fill="currentColor"
-                    stroke="rgba(255,255,255,0.45)"
-                    strokeWidth="2"
-                    mask="url(#brakePedalMask)"
-                  />
-                </svg>
-              </ControlButton>
-            </div>
-
-            {/* Right column: Tall perforated metal Accelerator / Gas pedal */}
-            <ControlButton
-              title="Accelerate / Gas (W / ↑)"
-              ariaLabel="Gas Accelerator"
-              onPress={() => onTouchInput({ throttle: 1 })}
-              onRelease={() => onTouchInput({ throttle: 0 })}
-              className="w-[62px] h-[126px] sm:w-[78px] sm:h-[156px] flex items-center justify-center text-white/82 hover:text-white/95 drop-shadow-[0_6px_14px_rgba(0,0,0,0.48)]"
-              activeClassName="!text-white !translate-y-1 !scale-[0.96] !drop-shadow-[0_0_16px_rgba(255,255,255,0.65)]"
-            >
-              <svg viewBox="0 0 80 164" className="w-full h-full" aria-hidden="true">
-                <defs>
-                  <mask id="gasPedalMask">
-                    <path
-                      d="M 8 10 Q 8 4 16 4 L 64 4 Q 72 4 72 10 L 66 150 Q 65 160 54 160 L 26 160 Q 15 160 14 150 Z"
-                      fill="white"
-                    />
-                    <circle cx="27" cy="24" r="6.5" fill="black" />
-                    <circle cx="53" cy="24" r="6.5" fill="black" />
-                    <circle cx="27" cy="48" r="6.8" fill="black" />
-                    <circle cx="53" cy="48" r="6.8" fill="black" />
-                    <circle cx="28" cy="73" r="6.8" fill="black" />
-                    <circle cx="52" cy="73" r="6.8" fill="black" />
-                    <circle cx="29" cy="99" r="6.8" fill="black" />
-                    <circle cx="51" cy="99" r="6.8" fill="black" />
-                    <circle cx="30" cy="124" r="6.2" fill="black" />
-                    <circle cx="50" cy="124" r="6.2" fill="black" />
-                    <circle cx="40" cy="144" r="5.4" fill="black" />
-                  </mask>
-                </defs>
-                <path
-                  d="M 8 10 Q 8 4 16 4 L 64 4 Q 72 4 72 10 L 66 150 Q 65 160 54 160 L 26 160 Q 15 160 14 150 Z"
-                  fill="currentColor"
-                  stroke="rgba(255,255,255,0.45)"
-                  strokeWidth="2"
-                  mask="url(#gasPedalMask)"
-                />
-              </svg>
-            </ControlButton>
-          </div>
-        )}
+        {/* Right: Realistic Translucent Racing Pedals + Handbrake Icon (memoized to skip 20Hz telemetry re-renders) */}
+        {config.showHandControls && <TouchPedalControls onTouchInput={onTouchInput} />}
       </div>
 
       {/* === PAUSE MODAL === */}
