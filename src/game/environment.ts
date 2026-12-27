@@ -183,7 +183,7 @@ export class DynamicEnvironment {
     // 2. Natural Outdoor AAA Lighting Rig (Key Shadow Caster + Sky/Ground Bounce + Atmospheric Rim)
     const isMobileEnv = /Android|iPhone|iPad|iPod/i.test(navigator.userAgent) || Math.min(window.innerWidth, window.innerHeight) < 640;
     const shadowRes = isSoftwareGl || isMobileEnv ? 1024 : 2048;
-    this.sunLight = new THREE.DirectionalLight(0xfff2dc, 2.45);
+    this.sunLight = new THREE.DirectionalLight(0xfff2dc, 1.78);
     this.sunLight.castShadow = !isSoftwareGl;
     this.sunLight.shadow.mapSize.width = shadowRes;
     this.sunLight.shadow.mapSize.height = shadowRes;
@@ -199,10 +199,10 @@ export class DynamicEnvironment {
     scene.add(this.sunLight);
     scene.add(this.sunLight.target);
 
-    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x443b30, 0.86);
+    this.hemiLight = new THREE.HemisphereLight(0xa0bfeb, 0x443b30, 0.78);
     scene.add(this.hemiLight);
 
-    this.rimLight = new THREE.DirectionalLight(0x82ace3, 0.42);
+    this.rimLight = new THREE.DirectionalLight(0x82ace3, 0.28);
     this.rimLight.position.set(110, 75, 150);
     scene.add(this.rimLight);
 
@@ -347,15 +347,15 @@ export class DynamicEnvironment {
     }
     this.sunLight.color.copy(this._sunColor);
     const weatherDim = w === 'storm' ? 0.35 : w === 'rain' ? 0.55 : w === 'snow' ? 0.65 : 1.0;
-    const baseIntensity = THREE.MathUtils.lerp(2.45, 0.68, nightF) * weatherDim;
+    const baseIntensity = THREE.MathUtils.lerp(1.78, 0.62, nightF) * weatherDim;
     this.sunLight.intensity = baseIntensity + this.state.lightningFlash * 3.8;
 
     this.hemiLight.color.copy(this._curZenith).lerp(this._curHorizon, 0.55);
     this.hemiLight.groundColor.setHex(nightF > 0.5 ? 0x10141c : 0x443b30);
-    this.hemiLight.intensity = THREE.MathUtils.lerp(0.86, 0.40, nightF) + this.state.lightningFlash * 1.4;
+    this.hemiLight.intensity = THREE.MathUtils.lerp(0.78, 0.38, nightF) + this.state.lightningFlash * 1.4;
 
     this.rimLight.color.setHex(nightF > 0.5 ? 0x5278b8 : 0x82ace3);
-    this.rimLight.intensity = THREE.MathUtils.lerp(0.42, 0.30, nightF);
+    this.rimLight.intensity = THREE.MathUtils.lerp(0.28, 0.24, nightF);
 
     // Clean aerial perspective fog preserving mid-ground mountain depth & Fuji clarity
     this._fogColor.copy(this._curHorizon);

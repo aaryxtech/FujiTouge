@@ -264,7 +264,7 @@ export function createProceduralTextures(
   ftCtx.putImageData(ftImg, 0, 0);
 
   const [pAlbC, pAlbCtx] = makeCanvas(PAINT_SIZE, PAINT_SIZE);
-  pAlbCtx.fillStyle = '#0d6f4e';
+  pAlbCtx.fillStyle = '#0b5b3e';
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const flakePat = pAlbCtx.createPattern(flakeTile, 'repeat');
   if (flakePat) {
@@ -278,9 +278,9 @@ export function createProceduralTextures(
     pAlbCtx.restore();
   }
   const depthGrad = pAlbCtx.createLinearGradient(0, 0, PAINT_SIZE, PAINT_SIZE);
-  depthGrad.addColorStop(0, 'rgba(20,165,120,0.06)');
-  depthGrad.addColorStop(0.5, 'rgba(4,72,56,0.05)');
-  depthGrad.addColorStop(1, 'rgba(20,155,112,0.06)');
+  depthGrad.addColorStop(0, 'rgba(18,128,84,0.045)');
+  depthGrad.addColorStop(0.5, 'rgba(3,54,38,0.06)');
+  depthGrad.addColorStop(1, 'rgba(16,120,78,0.045)');
   pAlbCtx.fillStyle = depthGrad;
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const paintAlbedoMap = reg(
@@ -330,16 +330,16 @@ export function createProceduralTextures(
   const prd = pRghImg.data;
   const pmd = pMetImg.data;
   for (let i = 0; i < prd.length; i += 4) {
-    prd[i] = prd[i + 1] = prd[i + 2] = 45;
+    prd[i] = prd[i + 1] = prd[i + 2] = 74;
     prd[i + 3] = 255;
-    pmd[i] = pmd[i + 1] = pmd[i + 2] = 212;
+    pmd[i] = pmd[i + 1] = pmd[i + 2] = 188;
     pmd[i + 3] = 255;
   }
   for (let i = 0; i < 3200; i++) {
     const px = (rng() * SMALL_NORMAL) | 0;
     const py = (rng() * SMALL_NORMAL) | 0;
-    const rv = 32 + ((rng() * 32) | 0);
-    const mv = 195 + ((rng() * 52) | 0);
+    const rv = 56 + ((rng() * 40) | 0);
+    const mv = 168 + ((rng() * 56) | 0);
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const idx = (((py + dy) % SMALL_NORMAL) * SMALL_NORMAL + ((px + dx) % SMALL_NORMAL)) << 2;

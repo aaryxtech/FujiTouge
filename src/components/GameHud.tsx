@@ -425,15 +425,6 @@ export const GameHud: React.FC<GameHudProps> = ({
 
         {/* Top-Right: Compact Motorsport Utility Bar */}
         <div className="relative flex items-center gap-1.5 sm:gap-2 pointer-events-auto">
-          <div className="hidden md:flex items-center gap-2.5 hud-panel h-9 px-3 rounded-md text-[11px] text-white/85">
-            <span className="flex items-center gap-1.5 text-sky-300">
-              <WeatherGlyph weather={hud.activeWeather} className="w-3.5 h-3.5" />
-              <span className="capitalize font-medium text-white/80">{hud.activeWeather}</span>
-            </span>
-            <span className="w-px h-3.5 bg-white/15" aria-hidden="true" />
-            <span className="font-mono-num font-semibold text-white">{formatClock(hud.timeOfDay)}</span>
-          </div>
-
           <button
             type="button"
             onClick={onToggleFullscreen}
