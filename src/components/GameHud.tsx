@@ -661,6 +661,190 @@ export const GameHud: React.FC<GameHudProps> = ({
               </div>
             </div>
           )}
+
+          {/* === HERO DIGITAL INSTRUMENT CLUSTER (GT7 / BMW M4 Inspired) — below Settings, 30% smaller === */}
+          {!settingsOpen && (
+            <div className="pointer-events-none absolute right-0 top-11 origin-top-right scale-[0.70]">
+              <div className="hud-panel rounded-xl overflow-hidden w-[186px] sm:w-[228px] relative">
+                {/* Sequential M-Sport Shift Indicator Strip */}
+                <div className="grid grid-cols-7 gap-1 px-3 pt-2 pb-0.5">
+                  {[0.72, 0.76, 0.80, 0.84, 0.88, 0.92, 0.96].map((thresh, i) => {
+                    const lit = rpmRatio >= thresh;
+                    const color = i < 3 ? '#38bdf8' : i < 5 ? '#f59e0b' : '#ef2334';
+                    return (
+                      <span
+                        key={thresh}
+                        className="h-[3px] rounded-full transition-colors duration-75"
+                        style={{
+                          backgroundColor: lit ? color : 'rgba(255,255,255,0.09)',
+                        }}
+                      />
+                    );
+                  })}
+                </div>
+
+                {/* Precision 240° Tachometer Dial + Speed + Gear */}
+                <div className="relative px-2.5 pt-0.5 pb-1.5 h-[126px] sm:h-[144px] flex flex-col items-center justify-center">
+                  <svg
+                    viewBox="0 0 200 156"
+                    className="w-full h-full absolute inset-0 pointer-events-none"
+                    aria-hidden="true"
+                  >
+                    {/* Background track */}
+                    <path
+                      d={TACHO_BG_PATH}
+                      fill="none"
+                      stroke="rgba(255,255,255,0.10)"
+                      strokeWidth="8"
+                      strokeLinecap="round"
+                    />
+                    {/* Redline danger zone */}
+                    <path
+                      d={TACHO_REDLINE_PATH}
+                      fill="none"
+                      stroke="rgba(239,35,52,0.45)"
+                      strokeWidth="8"
+                      strokeLinecap="round"
+                    />
+                    {/* Live physics RPM arc */}
+                    <path
+                      d={TACHO_BG_PATH}
+                      fill="none"
+                      stroke={rpmAccent}
+                      strokeWidth="8"
+                      strokeLinecap="round"
+                      strokeDasharray={TACHO_ARC_LEN}
+                      strokeDashoffset={tachoDashOffset}
+                      style={{ transition: 'stroke-dashoffset 60ms linear, stroke 100ms ease' }}
+                    />
+
+                    {/* Calibrated RPM ticks (0..7 x1000) */}
+                    {TACHO_TICKS.map((n) => {
+                      const frac = n / 7;
+                      const ang = TACHO_START_DEG + frac * TACHO_SWEEP_DEG;
+                      const pOut = polarToXY(TACHO_CX, TACHO_CY, TACHO_R - 7, ang);
+                      const pIn = polarToXY(TACHO_CX, TACHO_CY, TACHO_R - 14, ang);
+                      const pLbl = polarToXY(TACHO_CX, TACHO_CY, TACHO_R - 23, ang);
+                      const isRed = n >= 6;
+                      return (
+                        <g key={n}>
+                          <line
+                            x1={pIn.x}
+                            y1={pIn.y}
+                            x2={pOut.x}
+                            y2={pOut.y}
+                            stroke={isRed ? 'rgba(239,35,52,0.85)' : 'rgba(255,255,255,0.45)'}
+                            strokeWidth={n === 0 || n === 7 ? '2' : '1.4'}
+                          />
+                          <text
+                            x={pLbl.x}
+                            y={pLbl.y + 3}
+                            textAnchor="middle"
+                            fill={isRed ? '#f87171' : 'rgba(255,255,255,0.52)'}
+                            fontSize="8.5"
+                            fontWeight="600"
+                            className="font-mono-num"
+                          >
+                            {n}
+                          </text>
+                        </g>
+                      );
+                    })}
+                  </svg>
+
+                  {/* Center Dominant Speed Display */}
+                  <div className="relative z-10 flex flex-col items-center mt-2.5 sm:mt-3">
+                    <span className="font-mono-num text-[40px] sm:text-[48px] font-bold leading-none tracking-[-0.02em] text-white">
+                      {hud.speedKmh}
+                    </span>
+                    <span className="text-[9px] sm:text-[10px] font-semibold tracking-[0.26em] uppercase text-white/50 mt-0.5">
+                      KM/H
+                    </span>
+                  </div>
+
+                  {/* Lower-center Gear + Drive Mode + RPM */}
+                  <div className="relative z-10 flex items-center gap-2 mt-1.5 sm:mt-2">
+                    <span
+                      key={gearLabel}
+                      className={`animate-gear-pop min-w-[26px] h-[26px] sm:min-w-[30px] sm:h-[28px] px-1.5 flex items-center justify-center rounded-md font-display font-bold text-base sm:text-lg leading-none border ${
+                        hud.gear === -1
+                          ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
+                          : hud.gear === 0
+                          ? 'bg-white/10 border-white/25 text-white/80'
+                          : 'bg-[#d91c2b]/22 border-[#ef2334]/55 text-[#ff5663]'
+                      }`}
+                    >
+                      {gearLabel}
+                    </span>
+                    <div className="flex flex-col leading-tight">
+                      <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-white/55">
+                        {hud.isManual ? 'Manual' : 'Auto'}
+                      </span>
+                      <span className="font-mono-num text-[10px] font-semibold text-white/85">
+                        {(hud.rpm / 1000).toFixed(1)}k RPM
+                      </span>
+                    </div>
+                  </div>
+                </div>
+
+                {/* Bottom Real-Time Telemetry Strip: Boost + Pedal Bars + ABS/TCS */}
+                <div className="px-3 pb-2.5 pt-2 border-t border-white/[0.08] space-y-1.5">
+                  {/* Boost bar */}
+                  <div className="flex items-center justify-between gap-2">
+                    <div className="flex-1">
+                      <div className="flex items-baseline justify-between text-[9px] tracking-[0.16em] uppercase text-white/50 mb-0.5">
+                        <span>Boost</span>
+                        <span className="font-mono-num text-white/85">{boostBar} bar</span>
+                      </div>
+                      <div className="h-[3px] w-full bg-white/[0.09] rounded-full overflow-hidden">
+                        <div
+                          className="h-full bg-gradient-to-r from-[#0072c6] via-[#38bdf8] to-[#ef2334] transition-[width] duration-75 ease-linear"
+                          style={{ width: `${Math.round(hud.boost * 100)}%` }}
+                        />
+                      </div>
+                    </div>
+                    {/* True ABS / TCS assist status */}
+                    <div className="flex items-center gap-1 font-mono-num text-[9px] font-bold tracking-wider">
+                      <span
+                        className={`px-1.5 py-0.5 rounded-xs border transition-colors ${
+                          hud.absActive
+                            ? 'bg-amber-500/25 border-amber-400/60 text-amber-300'
+                            : 'bg-white/[0.03] border-white/[0.07] text-white/25'
+                        }`}
+                      >
+                        ABS
+                      </span>
+                      <span
+                        className={`px-1.5 py-0.5 rounded-xs border transition-colors ${
+                          hud.tcsActive
+                            ? 'bg-sky-500/25 border-sky-400/60 text-sky-300'
+                            : 'bg-white/[0.03] border-white/[0.07] text-white/25'
+                        }`}
+                      >
+                        TCS
+                      </span>
+                    </div>
+                  </div>
+
+                  {/* Micro live brake / throttle input bars */}
+                  <div className="grid grid-cols-2 gap-1.5">
+                    <div className="h-[2px] bg-white/[0.07] rounded-full overflow-hidden flex justify-end">
+                      <div
+                        className="h-full bg-[#ef2334] transition-[width] duration-75"
+                        style={{ width: `${Math.round(hud.brake * 100)}%` }}
+                      />
+                    </div>
+                    <div className="h-[2px] bg-white/[0.07] rounded-full overflow-hidden">
+                      <div
+                        className="h-full bg-emerald-400 transition-[width] duration-75"
+                        style={{ width: `${Math.round(hud.throttle * 100)}%` }}
+                      />
+                    </div>
+                  </div>
+                </div>
+              </div>
+            </div>
+          )}
         </div>
       </div>
 
@@ -676,7 +860,7 @@ export const GameHud: React.FC<GameHudProps> = ({
         </div>
       )}
 
-      {/* === BOTTOM AREA: Steering Controls (Left) + Pedals & Digital Instrument Cluster (Right) === */}
+      {/* === BOTTOM AREA: Steering Controls (Left) + Pedals (Right) === */}
       <div className="relative flex items-end justify-between safe-bottom safe-x gap-2.5 sm:gap-4">
         {/* Left: Steering Controls */}
         {config.showHandControls ? (
@@ -706,10 +890,9 @@ export const GameHud: React.FC<GameHudProps> = ({
           <div />
         )}
 
-        {/* Right: Pedal Cluster + Hero Digital Instrument Cluster */}
-        <div className="flex flex-col-reverse sm:flex-row items-end gap-2 sm:gap-3">
-          {config.showHandControls && (
-            <div className="pointer-events-auto flex items-end gap-1.5 sm:gap-2">
+        {/* Right: Pedal Cluster */}
+        {config.showHandControls && (
+          <div className="pointer-events-auto flex items-end gap-1.5 sm:gap-2">
               <ControlButton
                 title="Handbrake Drift (Space)"
                 ariaLabel="Drift Handbrake"
@@ -758,189 +941,8 @@ export const GameHud: React.FC<GameHudProps> = ({
                   GAS
                 </span>
               </ControlButton>
-            </div>
-          )}
-
-          {/* === HERO DIGITAL INSTRUMENT CLUSTER (GT7 / BMW M4 Inspired) === */}
-          <div className="hud-panel rounded-xl overflow-hidden w-[186px] sm:w-[228px] relative">
-            {/* Sequential M-Sport Shift Indicator Strip */}
-            <div className="grid grid-cols-7 gap-1 px-3 pt-2 pb-0.5">
-              {[0.72, 0.76, 0.80, 0.84, 0.88, 0.92, 0.96].map((thresh, i) => {
-                const lit = rpmRatio >= thresh;
-                const color = i < 3 ? '#38bdf8' : i < 5 ? '#f59e0b' : '#ef2334';
-                return (
-                  <span
-                    key={thresh}
-                    className="h-[3px] rounded-full transition-colors duration-75"
-                    style={{
-                      backgroundColor: lit ? color : 'rgba(255,255,255,0.09)',
-                    }}
-                  />
-                );
-              })}
-            </div>
-
-            {/* Precision 240° Tachometer Dial + Speed + Gear */}
-            <div className="relative px-2.5 pt-0.5 pb-1.5 h-[126px] sm:h-[144px] flex flex-col items-center justify-center">
-              <svg
-                viewBox="0 0 200 156"
-                className="w-full h-full absolute inset-0 pointer-events-none"
-                aria-hidden="true"
-              >
-                {/* Background track */}
-                <path
-                  d={TACHO_BG_PATH}
-                  fill="none"
-                  stroke="rgba(255,255,255,0.10)"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                />
-                {/* Redline danger zone */}
-                <path
-                  d={TACHO_REDLINE_PATH}
-                  fill="none"
-                  stroke="rgba(239,35,52,0.45)"
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                />
-                {/* Live physics RPM arc */}
-                <path
-                  d={TACHO_BG_PATH}
-                  fill="none"
-                  stroke={rpmAccent}
-                  strokeWidth="8"
-                  strokeLinecap="round"
-                  strokeDasharray={TACHO_ARC_LEN}
-                  strokeDashoffset={tachoDashOffset}
-                  style={{ transition: 'stroke-dashoffset 60ms linear, stroke 100ms ease' }}
-                />
-
-                {/* Calibrated RPM ticks (0..7 x1000) */}
-                {TACHO_TICKS.map((n) => {
-                  const frac = n / 7;
-                  const ang = TACHO_START_DEG + frac * TACHO_SWEEP_DEG;
-                  const pOut = polarToXY(TACHO_CX, TACHO_CY, TACHO_R - 7, ang);
-                  const pIn = polarToXY(TACHO_CX, TACHO_CY, TACHO_R - 14, ang);
-                  const pLbl = polarToXY(TACHO_CX, TACHO_CY, TACHO_R - 23, ang);
-                  const isRed = n >= 6;
-                  return (
-                    <g key={n}>
-                      <line
-                        x1={pIn.x}
-                        y1={pIn.y}
-                        x2={pOut.x}
-                        y2={pOut.y}
-                        stroke={isRed ? 'rgba(239,35,52,0.85)' : 'rgba(255,255,255,0.45)'}
-                        strokeWidth={n === 0 || n === 7 ? '2' : '1.4'}
-                      />
-                      <text
-                        x={pLbl.x}
-                        y={pLbl.y + 3}
-                        textAnchor="middle"
-                        fill={isRed ? '#f87171' : 'rgba(255,255,255,0.52)'}
-                        fontSize="8.5"
-                        fontWeight="600"
-                        className="font-mono-num"
-                      >
-                        {n}
-                      </text>
-                    </g>
-                  );
-                })}
-              </svg>
-
-              {/* Center Dominant Speed Display */}
-              <div className="relative z-10 flex flex-col items-center mt-2.5 sm:mt-3">
-                <span className="font-mono-num text-[40px] sm:text-[48px] font-bold leading-none tracking-[-0.02em] text-white">
-                  {hud.speedKmh}
-                </span>
-                <span className="text-[9px] sm:text-[10px] font-semibold tracking-[0.26em] uppercase text-white/50 mt-0.5">
-                  KM/H
-                </span>
-              </div>
-
-              {/* Lower-center Gear + Drive Mode + RPM */}
-              <div className="relative z-10 flex items-center gap-2 mt-1.5 sm:mt-2">
-                <span
-                  key={gearLabel}
-                  className={`animate-gear-pop min-w-[26px] h-[26px] sm:min-w-[30px] sm:h-[28px] px-1.5 flex items-center justify-center rounded-md font-display font-bold text-base sm:text-lg leading-none border ${
-                    hud.gear === -1
-                      ? 'bg-amber-500/20 border-amber-400/50 text-amber-300'
-                      : hud.gear === 0
-                      ? 'bg-white/10 border-white/25 text-white/80'
-                      : 'bg-[#d91c2b]/22 border-[#ef2334]/55 text-[#ff5663]'
-                  }`}
-                >
-                  {gearLabel}
-                </span>
-                <div className="flex flex-col leading-tight">
-                  <span className="text-[9px] font-semibold uppercase tracking-[0.14em] text-white/55">
-                    {hud.isManual ? 'Manual' : 'Auto'}
-                  </span>
-                  <span className="font-mono-num text-[10px] font-semibold text-white/85">
-                    {(hud.rpm / 1000).toFixed(1)}k RPM
-                  </span>
-                </div>
-              </div>
-            </div>
-
-            {/* Bottom Real-Time Telemetry Strip: Boost + Pedal Bars + ABS/TCS */}
-            <div className="px-3 pb-2.5 pt-2 border-t border-white/[0.08] space-y-1.5">
-              {/* Boost bar */}
-              <div className="flex items-center justify-between gap-2">
-                <div className="flex-1">
-                  <div className="flex items-baseline justify-between text-[9px] tracking-[0.16em] uppercase text-white/50 mb-0.5">
-                    <span>Boost</span>
-                    <span className="font-mono-num text-white/85">{boostBar} bar</span>
-                  </div>
-                  <div className="h-[3px] w-full bg-white/[0.09] rounded-full overflow-hidden">
-                    <div
-                      className="h-full bg-gradient-to-r from-[#0072c6] via-[#38bdf8] to-[#ef2334] transition-[width] duration-75 ease-linear"
-                      style={{ width: `${Math.round(hud.boost * 100)}%` }}
-                    />
-                  </div>
-                </div>
-                {/* True ABS / TCS assist status */}
-                <div className="flex items-center gap-1 font-mono-num text-[9px] font-bold tracking-wider">
-                  <span
-                    className={`px-1.5 py-0.5 rounded-xs border transition-colors ${
-                      hud.absActive
-                        ? 'bg-amber-500/25 border-amber-400/60 text-amber-300'
-                        : 'bg-white/[0.03] border-white/[0.07] text-white/25'
-                    }`}
-                  >
-                    ABS
-                  </span>
-                  <span
-                    className={`px-1.5 py-0.5 rounded-xs border transition-colors ${
-                      hud.tcsActive
-                        ? 'bg-sky-500/25 border-sky-400/60 text-sky-300'
-                        : 'bg-white/[0.03] border-white/[0.07] text-white/25'
-                    }`}
-                  >
-                    TCS
-                  </span>
-                </div>
-              </div>
-
-              {/* Micro live brake / throttle input bars */}
-              <div className="grid grid-cols-2 gap-1.5">
-                <div className="h-[2px] bg-white/[0.07] rounded-full overflow-hidden flex justify-end">
-                  <div
-                    className="h-full bg-[#ef2334] transition-[width] duration-75"
-                    style={{ width: `${Math.round(hud.brake * 100)}%` }}
-                  />
-                </div>
-                <div className="h-[2px] bg-white/[0.07] rounded-full overflow-hidden">
-                  <div
-                    className="h-full bg-emerald-400 transition-[width] duration-75"
-                    style={{ width: `${Math.round(hud.throttle * 100)}%` }}
-                  />
-                </div>
-              </div>
-            </div>
           </div>
-        </div>
+        )}
       </div>
 
       {/* === PAUSE MODAL === */}
