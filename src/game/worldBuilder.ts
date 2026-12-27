@@ -481,8 +481,8 @@ export function buildFujiWorld(
     const b = Math.sin(s.bank) * halfRoadWidth;
     const vU = (i / SAMPLE_COUNT) * 65;
     bedPositions.push(
-      s.x - s.rx * bedHalfW, s.y - 0.02 - b, s.z - s.rz * bedHalfW,
-      s.x + s.rx * bedHalfW, s.y - 0.02 + b, s.z + s.rz * bedHalfW,
+      s.x - s.rx * bedHalfW, s.y - 0.16 - b, s.z - s.rz * bedHalfW,
+      s.x + s.rx * bedHalfW, s.y - 0.16 + b, s.z + s.rz * bedHalfW,
       s.x - s.rx * vergeW, s.y - 4.4, s.z - s.rz * vergeW,
       s.x + s.rx * vergeW, s.y - 4.4, s.z + s.rz * vergeW,
     );
@@ -1278,11 +1278,12 @@ export function buildFujiWorld(
       `,
     }),
   );
+  // Keep mist band tucked tightly around Mount Fuji's upper foothill slope (~350m north of the lakeside road)
   const mistBand = new THREE.Mesh(
-    regGeo(new THREE.CylinderGeometry(940, 1320, 140, 64, 1, true)),
+    regGeo(new THREE.CylinderGeometry(560, 855, 110, 64, 1, true)),
     mistMat,
   );
-  mistBand.position.y = 62;
+  mistBand.position.y = 190;
   fujiGroup.add(mistBand);
 
   group.add(fujiGroup);
