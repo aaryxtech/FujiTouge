@@ -824,7 +824,7 @@ export const GameHud: React.FC<GameHudProps> = ({
       </div>
 
       {/* === TRANSIENT DRIFT ANGLE CALLOUT (Upper-center, zero road occlusion) === */}
-      {hud.isDrifting && hud.driftAngleDeg >= 10 && (
+      {hud.isDrifting && hud.driftAngleDeg >= 8 && (
         <div className="self-center mb-auto mt-3 px-4 py-1 rounded-md bg-[#0b0e15]/84 border border-[#ef2334]/65 shadow-lg flex items-baseline gap-2">
           <span className="font-display text-xs font-semibold tracking-[0.2em] uppercase text-[#ef2334]">
             Drift

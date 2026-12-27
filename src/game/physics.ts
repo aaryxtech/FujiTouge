@@ -550,9 +550,15 @@ export class CarPhysics {
       this.brakeHeat = Math.max(0, this.brakeHeat - dt * 0.24);
     }
 
-    // Handbrake slows rear axle progressively when held at speed
+    // Handbrake slows rear axle cleanly without stalling off-throttle corner drifts
+    const effectiveSteerMag = Math.max(Math.abs(this.steerInput), Math.abs(rawSteerCmd));
+    const activeDriftingCmd =
+      input.handbrake &&
+      this.absSpeed > 3.8 &&
+      (effectiveSteerMag > 0.08 || this.driftState > 0.15 || Math.abs(vLat) > 0.9);
     if (input.handbrake && Math.abs(vLong) > 0.4) {
-      brakeForce += -Math.sign(vLong) * 4600 * totalGrip;
+      const hbForce = activeDriftingCmd ? 2100 : 4400;
+      brakeForce += -Math.sign(vLong) * hbForce * totalGrip;
     }
 
     // Natural rolling resistance & engine braking when off throttle
@@ -573,42 +579,52 @@ export class CarPhysics {
     }
 
     // 6. Controlled Drift State & Lateral Tire Physics (never triggers randomly!)
-    const steerMag = Math.abs(this.steerInput);
-    const canHandbrakeDrift = input.handbrake && this.absSpeed > 6.5 && steerMag > 0.14;
+    const canHandbrakeDrift = activeDriftingCmd;
     const powerOversteer =
       !input.handbrake &&
-      throttle > 0.85 &&
-      steerMag > 0.72 &&
-      this.absSpeed > 14 &&
-      this.driftState > 0.18;
+      throttle > 0.55 &&
+      effectiveSteerMag > 0.35 &&
+      this.absSpeed > 7.5 &&
+      this.driftState > 0.20;
 
-    const targetDrift = canHandbrakeDrift ? 1.0 : powerOversteer ? 0.72 : 0.0;
-    // Smooth progressive entry into drift, firm stable recovery when handbrake/steer ends
-    const driftRate = targetDrift > this.driftState ? 4.8 : 3.2;
+    const targetDrift = canHandbrakeDrift ? 1.0 : powerOversteer ? 0.80 : 0.0;
+    // Fast responsive entry on drift button/Space, smooth stable grip recovery on release
+    const driftRate = targetDrift > this.driftState ? 10.5 : 4.2;
     this.driftState = THREE.MathUtils.damp(this.driftState, targetDrift, driftRate, dt);
 
     // Lateral tire grip: high planted grip normally, controlled partial reduction during active drift
-    const driftGripMult = THREE.MathUtils.lerp(1.0, 0.24, this.driftState);
+    const driftGripMult = THREE.MathUtils.lerp(1.0, 0.19, this.driftState);
     const latGripStrength = (13.5 + totalGrip * 8.0) * driftGripMult;
-    const maxLatAccel = g * 1.42 * totalGrip * THREE.MathUtils.lerp(1.0, 0.62, this.driftState);
+    const maxLatAccel = g * 1.42 * totalGrip * THREE.MathUtils.lerp(1.0, 0.54, this.driftState);
 
-    // Realistic bicycle-model yaw rate constrained by available front tire grip so car never snaps!
+    // Realistic bicycle-model yaw rate + intentional rear-breakaway drift yaw impulse
     const wheelbase = 2.86;
     const speedSteerScale = THREE.MathUtils.clamp(Math.abs(vLong) / 3.2, 0, 1);
     let desiredYawRate = (vLong / wheelbase) * Math.tan(this.steerAngle) * speedSteerScale;
     const maxPhysicalYaw = maxLatAccel / Math.max(4.5, Math.abs(vLong));
-    const gripYawLimit = THREE.MathUtils.lerp(maxPhysicalYaw * 1.04, maxPhysicalYaw * 1.95, this.driftState);
-    desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -gripYawLimit, gripYawLimit);
-    desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -1.25, 1.25);
+    const driftYawCeiling = Math.max(maxPhysicalYaw * 2.35, 1.32);
+    const gripYawLimit = THREE.MathUtils.lerp(maxPhysicalYaw * 1.04, driftYawCeiling, this.driftState);
 
-    // Natural drift yaw-stability damping: prevents spinning uncontrollably beyond ~42 deg slip angle
-    const currentSlipAngle = this.absSpeed > 4 ? Math.atan2(vLat, Math.max(1.0, Math.abs(vLong))) : 0;
-    if (this.driftState > 0.05 && Math.abs(currentSlipAngle) > 0.42) {
-      const counterAssist = -Math.sign(currentSlipAngle) * (Math.abs(currentSlipAngle) - 0.42) * 2.2;
+    if (this.driftState > 0.02 && vLong > 2.5) {
+      const driftSteer = Math.abs(rawSteerCmd) > 0.08 ? rawSteerCmd : this.steerInput;
+      const speedNorm = THREE.MathUtils.clamp((this.absSpeed - 3.8) / 14.0, 0.32, 1.0);
+      const entryKick = input.handbrake ? 0.72 : 0.34;
+      desiredYawRate += -THREE.MathUtils.clamp(driftSteer, -1, 1) * this.driftState * entryKick * speedNorm;
+    }
+
+    desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -gripYawLimit, gripYawLimit);
+    desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -1.38, 1.38);
+
+    // Natural drift yaw-stability damping: keeps slide angle controlled around 18-29 deg without spinning out
+    const currentSlipAngle = this.absSpeed > 3.5 ? Math.atan2(vLat, Math.max(1.0, Math.abs(vLong))) : 0;
+    const absSlip = Math.abs(currentSlipAngle);
+    if (this.driftState > 0.05 && absSlip > 0.28) {
+      const excess = absSlip - 0.28;
+      const counterAssist = Math.sign(currentSlipAngle) * (excess * 3.8 + excess * excess * 5.2);
       desiredYawRate += counterAssist;
     }
 
-    const yawDampRate = this.driftState > 0.1 ? 6.5 : 13.5;
+    const yawDampRate = this.driftState > 0.1 ? 11.5 : 13.5;
     this.angularVel = THREE.MathUtils.damp(this.angularVel, desiredYawRate, yawDampRate, dt);
     this.heading += this.angularVel * dt;
 
@@ -645,8 +661,8 @@ export class CarPhysics {
 
     // Real wheel slip calculation from genuine lateral slip angle + handbrake rear lockup (never fake!)
     const absDriftAngle = Math.abs(this.driftAngleRad);
-    const lateralSlipNorm = THREE.MathUtils.clamp((absDriftAngle - 0.17) / 0.42, 0, 1);
-    const handbrakeRearLock = input.handbrake && this.absSpeed > 6.5 ? THREE.MathUtils.clamp(0.45 + lateralSlipNorm * 0.55, 0, 1) : 0;
+    const lateralSlipNorm = THREE.MathUtils.clamp((absDriftAngle - 0.10) / 0.36, 0, 1);
+    const handbrakeRearLock = input.handbrake && this.absSpeed > 3.8 ? THREE.MathUtils.clamp(0.48 + lateralSlipNorm * 0.52, 0, 1) : 0;
     const gravelSlip = this.surface === 'gravel' && this.absSpeed > 8 ? THREE.MathUtils.clamp(lateralSlipNorm * 0.7 + (throttle > 0.6 ? 0.25 : 0), 0, 0.85) : 0;
     this.rearSlipIntensity = Math.max(lateralSlipNorm, handbrakeRearLock, gravelSlip);
     this.slipIntensity = this.rearSlipIntensity;

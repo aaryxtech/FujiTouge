@@ -135,7 +135,7 @@ export class FujiGameEngine {
     });
     this.renderer.outputColorSpace = THREE.SRGBColorSpace;
     this.renderer.toneMapping = THREE.ACESFilmicToneMapping;
-    this.renderer.toneMappingExposure = 1.02;
+    this.renderer.toneMappingExposure = 1.13;
     const maxDpr = this.isSoftwareGl ? 1 : this.isMobileEnv ? 1.25 : 1.5;
     this.renderer.setPixelRatio(Math.min(window.devicePixelRatio || 1, maxDpr));
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
@@ -164,7 +164,7 @@ export class FujiGameEngine {
     if (this.isSoftwareGl) {
       this.envRenderTarget = this.pmremGenerator.fromScene(new RoomEnvironment(), 0.04);
       this.scene.environment = this.envRenderTarget.texture;
-      this.scene.environmentIntensity = 0.28;
+      this.scene.environmentIntensity = 0.33;
     }
     this.callbacks.onLoadProgress?.(14, 'Generating automotive & world textures');
     await nextTick();
@@ -286,7 +286,7 @@ export class FujiGameEngine {
     const prevEnvRt = this.envRenderTarget;
     this.envRenderTarget = this.pmremGenerator.fromCubemap(this.cubeRenderTarget.texture);
     this.scene.environment = this.envRenderTarget.texture;
-    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.68, 0.44, this.env.state.nightFactor);
+    this.scene.environmentIntensity = THREE.MathUtils.lerp(0.75, 0.46, this.env.state.nightFactor);
     prevEnvRt?.dispose();
     for (const pm of this.carModel.paintMaterials) {
       pm.envMap = null;
@@ -704,7 +704,7 @@ export class FujiGameEngine {
       brake: p.brakeApplied,
       boost: p.boost,
       driftAngleDeg: Math.round(THREE.MathUtils.radToDeg(Math.abs(p.driftAngleRad))),
-      isDrifting: p.rearSlipIntensity > 0.22 && p.absSpeed > 6.5,
+      isDrifting: p.rearSlipIntensity > 0.18 && p.absSpeed > 3.8,
       isBraking: p.isBraking,
       isManual: this.config.manualShift,
       surface: p.surface,
