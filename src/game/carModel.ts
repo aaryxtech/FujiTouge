@@ -1104,24 +1104,26 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
   root.add(chassis);
 
   // === Hero Solid Automotive Metallic Paint: Isle of Man Green Metallic ===
-  // Calibrated for deep metallic flake depth & authentic outdoor silky clearcoat reflections
+  // Calibrated for rich emerald depth, subtle metallic flake sparkle & smooth factory clearcoat highlights
   const bodyGreenMat = new THREE.MeshPhysicalMaterial({
     color: 0xffffff,
     map: textures.paintAlbedoMap,
     normalMap: textures.paintNormalMap,
-    normalScale: new THREE.Vector2(0.04, 0.04),
+    normalScale: new THREE.Vector2(0.035, 0.035),
     clearcoatNormalMap: textures.paintClearcoatNormalMap,
-    clearcoatNormalScale: new THREE.Vector2(0.014, 0.014),
+    clearcoatNormalScale: new THREE.Vector2(0.008, 0.008),
     roughnessMap: textures.paintRoughnessMap,
     metalnessMap: textures.paintMetalnessMap,
     aoMap: textures.paintAoMap,
-    aoMapIntensity: 0.72,
-    metalness: 0.56,
-    roughness: 1.0, // multiplied by paintRoughnessMap (~0.28..0.42)
-    clearcoat: 0.84,
-    clearcoatRoughness: 0.11,
+    aoMapIntensity: 0.45,
+    metalness: 0.72,
+    roughness: 1.0, // multiplied by paintRoughnessMap (~0.20..0.30)
+    ior: 1.5,
+    reflectivity: 0.85,
+    clearcoat: 1.0,
+    clearcoatRoughness: 0.055,
     iridescence: 0.0,
-    envMapIntensity: 0.62,
+    envMapIntensity: 0.78,
   });
 
   // === High-Res 2×2 Twill Carbon Fiber PBR ===
@@ -3389,8 +3391,8 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
     setWetness: (wet: number) => {
       const w = clamp(wet, 0, 1);
       for (const m of paintMaterials) {
-        m.clearcoatRoughness = 0.11 - w * 0.06;
-        m.envMapIntensity = 0.62 + w * 0.24;
+        m.clearcoatRoughness = 0.055 - w * 0.032;
+        m.envMapIntensity = 0.78 + w * 0.20;
       }
       carbonMaterial.clearcoatRoughness = 0.12 - w * 0.06;
     },

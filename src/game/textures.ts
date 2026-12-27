@@ -303,39 +303,42 @@ export function createProceduralTextures(
     return rgbaToNormal(src, w, h, strength, repeatX, repeatY, wrap);
   };
 
-  // 0. Studio-Grade Automotive Metallic Paint PBR Set (Isle of Man Green metallic flake + clearcoat orange-peel)
-  // Built via direct ImageData pixel scatter onto seamless 512×512 tile stamped onto 4096×4096 canvas!
+  // 0. Studio-Grade Automotive Metallic Paint PBR Set (Vibrant Isle of Man Green Metallic + Silky Clearcoat)
+  // Built via direct ImageData pixel scatter onto seamless 512x512 tile stamped onto high-res canvas
   const rng = makeRng(0x82604);
   const [flakeTile, ftCtx] = makeCanvas(512, 512);
   const ftImg = ftCtx.createImageData(512, 512);
   const ftd = ftImg.data;
   for (let i = 0; i < ftd.length; i += 4) {
-    ftd[i] = 9;
-    ftd[i + 1] = 88;
-    ftd[i + 2] = 61;
+    ftd[i] = 12;
+    ftd[i + 1] = 128;
+    ftd[i + 2] = 82;
     ftd[i + 3] = 255;
   }
-  for (let i = 0; i < 6500; i++) {
+  for (let i = 0; i < 8200; i++) {
     const px = (rng() * 511) | 0;
     const py = (rng() * 511) | 0;
     const r = rng();
-    const big = r > 0.88 ? 2 : 1;
+    const big = r > 0.91 ? 2 : 1;
     let rr: number, gg: number, bb: number, a: number;
-    if (r > 0.62) {
-      rr = 16 + (i % 18);
-      gg = 122 + (i % 28);
-      bb = 84 + (i % 22);
-      a = 0.16 + (r - 0.62) * 0.34;
-    } else if (r > 0.3) {
-      rr = 4;
-      gg = 70;
-      bb = 56;
-      a = 0.18;
+    if (r > 0.66) {
+      // Bright emerald-teal metallic aluminium micro-flake highlights
+      rr = 26 + (i % 16);
+      gg = 178 + (i % 26);
+      bb = 112 + (i % 20);
+      a = 0.14 + (r - 0.66) * 0.30;
+    } else if (r > 0.32) {
+      // Mid emerald metallic pigment carrier
+      rr = 10;
+      gg = 112;
+      bb = 74;
+      a = 0.16;
     } else {
-      rr = 3;
-      gg = 38;
-      bb = 28;
-      a = 0.18;
+      // Deep racing-green flop undertone (zero muddy brown/grey)
+      rr = 5;
+      gg = 78;
+      bb = 50;
+      a = 0.16;
     }
     const ia = 1 - a;
     for (let dy = 0; dy < big; dy++) {
@@ -350,46 +353,46 @@ export function createProceduralTextures(
   ftCtx.putImageData(ftImg, 0, 0);
 
   const [pAlbC, pAlbCtx] = makeCanvas(PAINT_SIZE, PAINT_SIZE);
-  pAlbCtx.fillStyle = '#074931';
+  pAlbCtx.fillStyle = '#0c8052';
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const flakePat = pAlbCtx.createPattern(flakeTile, 'repeat');
   if (flakePat) {
     pAlbCtx.fillStyle = flakePat;
     pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
     pAlbCtx.save();
-    pAlbCtx.globalAlpha = 0.30;
+    pAlbCtx.globalAlpha = 0.28;
     pAlbCtx.translate(173, 291);
     pAlbCtx.fillStyle = flakePat;
     pAlbCtx.fillRect(-512, -512, PAINT_SIZE + 512, PAINT_SIZE + 512);
     pAlbCtx.restore();
   }
   const depthGrad = pAlbCtx.createLinearGradient(0, 0, PAINT_SIZE, PAINT_SIZE);
-  depthGrad.addColorStop(0, 'rgba(14,104,68,0.04)');
-  depthGrad.addColorStop(0.5, 'rgba(2,42,30,0.06)');
-  depthGrad.addColorStop(1, 'rgba(12,96,64,0.04)');
+  depthGrad.addColorStop(0, 'rgba(22,162,100,0.06)');
+  depthGrad.addColorStop(0.5, 'rgba(4,72,46,0.05)');
+  depthGrad.addColorStop(1, 'rgba(18,148,92,0.06)');
   pAlbCtx.fillStyle = depthGrad;
   pAlbCtx.fillRect(0, 0, PAINT_SIZE, PAINT_SIZE);
   const paintAlbedoMap = reg(
     configureTexture(new THREE.CanvasTexture(pAlbC), aniso, true, highDesktop ? 8 : 4, highDesktop ? 8 : 4),
   );
 
-  // Direct ImageData metallic flake height -> normal (zero Canvas 2D state overhead!)
+  // Subtle metallic flake normal for authentic sun sparkle without grainy noise
   const pfData = new Uint8ClampedArray(SMALL_NORMAL * SMALL_NORMAL * 4);
   pfData.fill(128);
   for (let i = 0; i < 4200; i++) {
     const px = (rng() * SMALL_NORMAL) | 0;
     const py = (rng() * SMALL_NORMAL) | 0;
-    const v = 96 + ((rng() * 76) | 0);
+    const v = 104 + ((rng() * 52) | 0);
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const idx = (((py + dy) % SMALL_NORMAL) * SMALL_NORMAL + ((px + dx) % SMALL_NORMAL)) << 2;
-        pfData[idx] = (pfData[idx] * 0.52 + v * 0.48) | 0;
+        pfData[idx] = (pfData[idx] * 0.58 + v * 0.42) | 0;
       }
     }
   }
-  const paintNormalMap = rgbaToNormal(pfData, SMALL_NORMAL, SMALL_NORMAL, 0.24, 6, 6);
+  const paintNormalMap = rgbaToNormal(pfData, SMALL_NORMAL, SMALL_NORMAL, 0.18, 6, 6);
 
-  // Fast direct smooth orange-peel clearcoat normal
+  // Ultra-fine factory-leveled automotive clearcoat normal
   const ccData = new Uint8ClampedArray(SMALL_NORMAL * SMALL_NORMAL * 4);
   const ccFreq1 = (Math.PI * 2 * 14) / SMALL_NORMAL;
   const ccFreq2 = (Math.PI * 2 * 23) / SMALL_NORMAL;
@@ -402,11 +405,11 @@ export function createProceduralTextures(
         Math.sin(x * ccFreq1 + sy1 * 0.9) * 0.35 +
         Math.cos(x * ccFreq2 - cy2 * 1.1) * 0.25 +
         Math.sin((x + y) * ccFreq1 * 1.5) * 0.2;
-      const v = (128 + w * 24) | 0;
+      const v = (128 + w * 18) | 0;
       ccData[(row + x) << 2] = v;
     }
   }
-  const paintClearcoatNormalMap = rgbaToNormal(ccData, SMALL_NORMAL, SMALL_NORMAL, 0.10, 5, 5);
+  const paintClearcoatNormalMap = rgbaToNormal(ccData, SMALL_NORMAL, SMALL_NORMAL, 0.06, 5, 5);
 
   const [pRghC, pRghCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
   const [pMetC, pMetCtx] = makeCanvas(SMALL_NORMAL, SMALL_NORMAL);
@@ -416,16 +419,16 @@ export function createProceduralTextures(
   const prd = pRghImg.data;
   const pmd = pMetImg.data;
   for (let i = 0; i < prd.length; i += 4) {
-    prd[i] = prd[i + 1] = prd[i + 2] = 86;
+    prd[i] = prd[i + 1] = prd[i + 2] = 62; // ~0.24 silky metallic basecoat roughness
     prd[i + 3] = 255;
-    pmd[i] = pmd[i + 1] = pmd[i + 2] = 182;
+    pmd[i] = pmd[i + 1] = pmd[i + 2] = 204; // ~0.80 metallic carrier
     pmd[i + 3] = 255;
   }
-  for (let i = 0; i < 3600; i++) {
+  for (let i = 0; i < 4000; i++) {
     const px = (rng() * SMALL_NORMAL) | 0;
     const py = (rng() * SMALL_NORMAL) | 0;
-    const rv = 72 + ((rng() * 38) | 0);
-    const mv = 160 + ((rng() * 52) | 0);
+    const rv = 52 + ((rng() * 26) | 0);
+    const mv = 186 + ((rng() * 52) | 0);
     for (let dy = 0; dy < 2; dy++) {
       for (let dx = 0; dx < 2; dx++) {
         const idx = (((py + dy) % SMALL_NORMAL) * SMALL_NORMAL + ((px + dx) % SMALL_NORMAL)) << 2;
@@ -437,13 +440,13 @@ export function createProceduralTextures(
   pRghCtx.putImageData(pRghImg, 0, 0);
   pMetCtx.putImageData(pMetImg, 0, 0);
 
-  pAoCtx.fillStyle = '#f6f6f6';
+  pAoCtx.fillStyle = '#fafafa';
   pAoCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
   const aoEdgeV = pAoCtx.createLinearGradient(0, 0, 0, SMALL_NORMAL);
-  aoEdgeV.addColorStop(0, 'rgba(0,0,0,0.22)');
+  aoEdgeV.addColorStop(0, 'rgba(0,0,0,0.14)');
   aoEdgeV.addColorStop(0.08, 'rgba(0,0,0,0)');
   aoEdgeV.addColorStop(0.92, 'rgba(0,0,0,0)');
-  aoEdgeV.addColorStop(1, 'rgba(0,0,0,0.28)');
+  aoEdgeV.addColorStop(1, 'rgba(0,0,0,0.18)');
   pAoCtx.fillStyle = aoEdgeV;
   pAoCtx.fillRect(0, 0, SMALL_NORMAL, SMALL_NORMAL);
 

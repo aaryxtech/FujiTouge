@@ -422,10 +422,19 @@ export class FujiGameEngine {
       this.shiftDownPending = true;
     }
 
+    // Ensure driving controls (especially Space handbrake) never trigger a previously focused HUD button
+    const activeEl = document.activeElement as HTMLElement | null;
+    if (activeEl && activeEl.tagName === 'BUTTON') {
+      activeEl.blur();
+    }
+
     this.keys.add(code);
   };
 
   private handleKeyUp = (e: KeyboardEvent) => {
+    if (e.code === 'Space') {
+      e.preventDefault();
+    }
     this.keys.delete(e.code);
   };
 
@@ -814,10 +823,10 @@ export class FujiGameEngine {
         this.particles.recordSkidSegment(1, this._vecB.x, this._vecB.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, sampleY);
 
         const wet = this.env.state.activeWeather === 'rain' || this.env.state.activeWeather === 'storm';
-        if (this.physics.rearSlipIntensity > 0.24 || (wet && this.physics.absSpeed > 13)) {
+        if (this.physics.rearSlipIntensity > 0.20 || (wet && this.physics.absSpeed > 13)) {
           const spawnChance = Math.min(
             0.85,
-            Math.max(0, this.physics.rearSlipIntensity - 0.18) * 1.15 + (wet && this.physics.absSpeed > 13 ? 0.35 : 0),
+            Math.max(0, this.physics.rearSlipIntensity - 0.16) * 1.15 + (wet && this.physics.absSpeed > 13 ? 0.35 : 0),
           );
           if (Math.random() < spawnChance) {
             this.particles.spawnSmoke(this._vecA.x, this._vecA.y, this._vecA.z, -this.physics.velocity.x * 0.14, 0.25, -this.physics.velocity.z * 0.14);

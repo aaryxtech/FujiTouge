@@ -271,7 +271,7 @@ export class ParticleSystem {
     sampleSurfaceY: (x: number, z: number) => number,
   ) {
     const tracker = this.wheelTrackers[wheelIndex];
-    if (slipIntensity <= 0.22) {
+    if (slipIntensity <= 0.18) {
       tracker.hasPrev = false;
       return;
     }
@@ -283,7 +283,7 @@ export class ParticleSystem {
     const rz = wz + perpZ * halfWidth;
     const ly = sampleSurfaceY(lx, lz) + 0.014;
     const ry = sampleSurfaceY(rx, rz) + 0.014;
-    const currAlpha = Math.min(0.56, 0.16 + slipIntensity * 0.42);
+    const currAlpha = Math.min(0.58, 0.16 + slipIntensity * 0.44);
 
     if (!tracker.hasPrev) {
       tracker.hasPrev = true;
@@ -320,7 +320,7 @@ export class ParticleSystem {
     const meta = this.skidMeta[idx];
     meta.active = true;
     meta.age = 0;
-    meta.maxAge = 12.0;
+    meta.maxAge = 14.0;
     meta.alphaPrev = tracker.prevAlpha;
     meta.alphaCurr = currAlpha;
 
@@ -343,9 +343,9 @@ export class ParticleSystem {
     pos[(vBase + 3) * 3 + 1] = ry;
     pos[(vBase + 3) * 3 + 2] = rz;
 
-    const rCol = isGravel ? 0.19 : 0.05;
-    const gCol = isGravel ? 0.16 : 0.055;
-    const bCol = isGravel ? 0.13 : 0.06;
+    const rCol = isGravel ? 0.19 : 0.04;
+    const gCol = isGravel ? 0.16 : 0.043;
+    const bCol = isGravel ? 0.13 : 0.048;
     const col = this.skidColors;
     for (let v = 0; v < 4; v++) {
       const cOff = (vBase + v) * 4;

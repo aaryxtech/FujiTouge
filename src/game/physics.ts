@@ -344,16 +344,16 @@ export class CarPhysics {
     }
 
     const speedKmh = this.absSpeed * 3.6;
-    // Low-speed tight maneuvering (~21 deg), smoothly tapering down to ~5.2 deg at 180 km/h for rock-solid cornering
-    const speedT = THREE.MathUtils.clamp((speedKmh - 18) / 162, 0, 1);
-    const maxSteer = THREE.MathUtils.lerp(0.36, 0.088, Math.pow(speedT, 0.72));
-    // Non-linear progressive steering curve: fine precision near center, full lock on sustained hold
-    const curvedSteer = Math.sign(this.steerInput) * Math.pow(Math.abs(this.steerInput), 1.25);
+    // Progressive speed-sensitive steering: 22 deg low-speed maneuvering -> ~8.2 deg crisp high-speed authority
+    const speedT = THREE.MathUtils.clamp((speedKmh - 16) / 195, 0, 1);
+    const maxSteer = THREE.MathUtils.lerp(0.385, 0.142, Math.pow(speedT, 0.90));
+    // Smooth steering curve: fine center precision, responsive turn-in on sustained hold
+    const curvedSteer = Math.sign(this.steerInput) * Math.pow(Math.abs(this.steerInput), 1.18);
     const targetSteerAngle = -curvedSteer * maxSteer;
     this.steerAngle = THREE.MathUtils.damp(
       this.steerAngle,
       targetSteerAngle,
-      rawSteerCmd !== 0 ? 11.0 : 14.0,
+      rawSteerCmd !== 0 ? 12.0 : 14.5,
       dt,
     );
 
@@ -556,14 +556,14 @@ export class CarPhysics {
       input.handbrake &&
       this.absSpeed > 3.8 &&
       (effectiveSteerMag > 0.08 || this.driftState > 0.15 || Math.abs(vLat) > 0.9);
-    if (input.handbrake && Math.abs(vLong) > 0.4) {
-      const hbForce = activeDriftingCmd ? 2100 : 4400;
-      brakeForce += -Math.sign(vLong) * hbForce * totalGrip;
+    const hbForce = input.handbrake && Math.abs(vLong) > 0.4 ? (activeDriftingCmd ? 2000 : 4400) * totalGrip : 0;
+    if (hbForce > 0) {
+      brakeForce += -Math.sign(vLong) * hbForce;
     }
 
     // Natural rolling resistance & engine braking when off throttle
     const engineBrake = throttle < 0.04 ? -vLong * 38 : 0;
-    const rollingRes = -vLong * 26 - Math.sign(vLong) * (Math.abs(vLong) > 0.06 ? 260 : 0);
+    const rollingRes = -vLong * 24 - Math.sign(vLong) * (Math.abs(vLong) > 0.06 ? 240 : 0);
     const slopeGravity = -mass * g * Math.sin(this.pitch) * 0.55;
 
     const totalLongForce = driveForce + brakeForce - aeroDrag + rollingRes + engineBrake + slopeGravity;
@@ -578,8 +578,18 @@ export class CarPhysics {
       vLong = 0;
     }
 
-    // 6. Controlled Drift State & Lateral Tire Physics (never triggers randomly!)
+    // 6. Controlled Drift State, Brake-Induced Slide & Cornering Grip Physics
     const canHandbrakeDrift = activeDriftingCmd;
+
+    // Progressive brake-induced rear sliding: requires strong braking + meaningful steering + speed (never triggers on straight braking!)
+    const brakeIntensity = THREE.MathUtils.clamp((brake - 0.56) / 0.44, 0, 1);
+    const brakeSlideSpeed = THREE.MathUtils.clamp((this.absSpeed - 10.5) / 14.0, 0, 1);
+    const brakeSlideSteer = THREE.MathUtils.clamp((effectiveSteerMag - 0.42) / 0.48, 0, 1);
+    const lowGripSlideBias = THREE.MathUtils.clamp(1.22 - totalGrip * 0.30, 0.85, 1.25);
+    const brakeSlideTarget = !input.handbrake
+      ? brakeIntensity * brakeSlideSpeed * brakeSlideSteer * 0.78 * lowGripSlideBias
+      : 0;
+
     const powerOversteer =
       !input.handbrake &&
       throttle > 0.55 &&
@@ -587,35 +597,39 @@ export class CarPhysics {
       this.absSpeed > 7.5 &&
       this.driftState > 0.20;
 
-    const targetDrift = canHandbrakeDrift ? 1.0 : powerOversteer ? 0.80 : 0.0;
-    // Fast responsive entry on drift button/Space, smooth stable grip recovery on release
-    const driftRate = targetDrift > this.driftState ? 10.5 : 4.2;
+    const targetDrift = canHandbrakeDrift
+      ? 1.0
+      : Math.max(brakeSlideTarget, powerOversteer ? 0.78 : 0.0);
+    // Crisp initiation on drift/trail-brake, smooth progressive grip recovery on release
+    const driftRate = targetDrift > this.driftState ? (canHandbrakeDrift ? 10.5 : 6.8) : 4.2;
     this.driftState = THREE.MathUtils.damp(this.driftState, targetDrift, driftRate, dt);
 
-    // Lateral tire grip: high planted grip normally, controlled partial reduction during active drift
-    const driftGripMult = THREE.MathUtils.lerp(1.0, 0.19, this.driftState);
-    const latGripStrength = (13.5 + totalGrip * 8.0) * driftGripMult;
-    const maxLatAccel = g * 1.42 * totalGrip * THREE.MathUtils.lerp(1.0, 0.54, this.driftState);
+    // Aerodynamic downforce increases normal load & high-speed cornering grip naturally
+    const loadFactor = normalLoad / (mass * g);
+    const driftGripMult = THREE.MathUtils.lerp(1.0, 0.20, this.driftState);
+    const latGripStrength = (22.0 + totalGrip * 9.0) * driftGripMult;
+    const maxLatAccel = g * 1.56 * loadFactor * totalGrip * THREE.MathUtils.lerp(1.0, 0.50, this.driftState);
 
-    // Realistic bicycle-model yaw rate + intentional rear-breakaway drift yaw impulse
+    // Responsive bicycle-model yaw rate + intentional/trail-brake rear breakaway impulse
     const wheelbase = 2.86;
-    const speedSteerScale = THREE.MathUtils.clamp(Math.abs(vLong) / 3.2, 0, 1);
+    const speedSteerScale = THREE.MathUtils.clamp(Math.abs(vLong) / 3.0, 0, 1);
     let desiredYawRate = (vLong / wheelbase) * Math.tan(this.steerAngle) * speedSteerScale;
     const maxPhysicalYaw = maxLatAccel / Math.max(4.5, Math.abs(vLong));
+    const gripTurnLimit = maxPhysicalYaw * 1.16;
     const driftYawCeiling = Math.max(maxPhysicalYaw * 2.35, 1.32);
-    const gripYawLimit = THREE.MathUtils.lerp(maxPhysicalYaw * 1.04, driftYawCeiling, this.driftState);
+    const gripYawLimit = THREE.MathUtils.lerp(gripTurnLimit, driftYawCeiling, this.driftState);
 
     if (this.driftState > 0.02 && vLong > 2.5) {
       const driftSteer = Math.abs(rawSteerCmd) > 0.08 ? rawSteerCmd : this.steerInput;
       const speedNorm = THREE.MathUtils.clamp((this.absSpeed - 3.8) / 14.0, 0.32, 1.0);
-      const entryKick = input.handbrake ? 0.72 : 0.34;
+      const entryKick = input.handbrake ? 0.72 : brakeSlideTarget > 0.15 ? 0.52 : 0.34;
       desiredYawRate += -THREE.MathUtils.clamp(driftSteer, -1, 1) * this.driftState * entryKick * speedNorm;
     }
 
     desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -gripYawLimit, gripYawLimit);
     desiredYawRate = THREE.MathUtils.clamp(desiredYawRate, -1.38, 1.38);
 
-    // Natural drift yaw-stability damping: keeps slide angle controlled around 18-29 deg without spinning out
+    // Natural drift yaw-stability damping: keeps slide angle controlled around 14-29 deg without spinning 360
     const currentSlipAngle = this.absSpeed > 3.5 ? Math.atan2(vLat, Math.max(1.0, Math.abs(vLong))) : 0;
     const absSlip = Math.abs(currentSlipAngle);
     if (this.driftState > 0.05 && absSlip > 0.28) {
@@ -624,7 +638,7 @@ export class CarPhysics {
       desiredYawRate += counterAssist;
     }
 
-    const yawDampRate = this.driftState > 0.1 ? 11.5 : 13.5;
+    const yawDampRate = this.driftState > 0.1 ? 11.5 : 14.5;
     this.angularVel = THREE.MathUtils.damp(this.angularVel, desiredYawRate, yawDampRate, dt);
     this.heading += this.angularVel * dt;
 
@@ -633,19 +647,33 @@ export class CarPhysics {
     const fX = sinH2, fZ = cosH2;
     const rX = cosH2, rZ = -sinH2;
 
+    const targetPlanarSpeed = Math.hypot(vLong, vLat);
     const newVx = this._forward.x * vLong + this._right.x * vLat;
     const newVz = this._forward.z * vLong + this._right.z * vLat;
 
-    const projLong = newVx * fX + newVz * fZ;
+    let projLong = newVx * fX + newVz * fZ;
     let projLat = newVx * rX + newVz * rZ;
 
-    // Lateral tire force restores velocity alignment smoothly
+    // Lateral tire force aligns velocity smoothly toward steered path
     const latAccel = THREE.MathUtils.clamp(-projLat * latGripStrength, -maxLatAccel, maxLatAccel);
     projLat += latAccel * dt;
 
+    // Preserve rolling cornering momentum during high-speed grip turns (only realistic induced scrub applies!)
+    const postLatSpeed = Math.hypot(projLong, projLat);
+    if (postLatSpeed > 1.2 && targetPlanarSpeed > 1.2 && projLong > 2.5) {
+      const inducedScrub =
+        Math.abs(latAccel) * (Math.abs(Math.sin(this.steerAngle)) * 0.28 + this.driftState * 0.52) * dt;
+      const desiredSpeed = Math.max(0, targetPlanarSpeed - inducedScrub);
+      const conserveBlend = 1 - THREE.MathUtils.clamp(this.driftState * 1.35, 0, 1);
+      const finalSpeed = THREE.MathUtils.lerp(postLatSpeed, desiredSpeed, conserveBlend);
+      const scale = finalSpeed / postLatSpeed;
+      projLong *= scale;
+      projLat *= scale;
+    }
+
     // Extra clean lateral scrub decay when not drifting so car drives straight & planted
     if (this.driftState < 0.08 && Math.abs(rawSteerCmd) < 0.05) {
-      projLat *= Math.exp(-dt * 7.5);
+      projLat *= Math.exp(-dt * 8.5);
     }
 
     this.velocity.x = fX * projLong + rX * projLat;
@@ -659,13 +687,24 @@ export class CarPhysics {
     this.lateralSpeed = projLat;
     this.driftAngleRad = this.absSpeed > 3.5 ? Math.atan2(projLat, Math.max(1.0, Math.abs(projLong))) : 0;
 
-    // Real wheel slip calculation from genuine lateral slip angle + handbrake rear lockup (never fake!)
-    const absDriftAngle = Math.abs(this.driftAngleRad);
-    const lateralSlipNorm = THREE.MathUtils.clamp((absDriftAngle - 0.10) / 0.36, 0, 1);
-    const handbrakeRearLock = input.handbrake && this.absSpeed > 3.8 ? THREE.MathUtils.clamp(0.48 + lateralSlipNorm * 0.52, 0, 1) : 0;
-    const gravelSlip = this.surface === 'gravel' && this.absSpeed > 8 ? THREE.MathUtils.clamp(lateralSlipNorm * 0.7 + (throttle > 0.6 ? 0.25 : 0), 0, 0.85) : 0;
-    this.rearSlipIntensity = Math.max(lateralSlipNorm, handbrakeRearLock, gravelSlip);
+    // True rear-axle tyre slip from kinematic wheel velocity at rear contact patch (never fake button-only marks!)
+    const vRearLat = projLat - this.angularVel * 1.43;
+    const rearSlipAngle = this.absSpeed > 3.2 ? Math.atan2(Math.abs(vRearLat), Math.max(1.5, Math.abs(projLong))) : 0;
+    const lateralSlipNorm = THREE.MathUtils.clamp((rearSlipAngle - 0.125) / 0.34, 0, 1);
+    // Genuine longitudinal rear-tire saturation under heavy non-ABS handbrake lock on lower-grip surfaces / high speed
+    const rearTireCap = maxLongTireForce * 0.52;
+    const longSlipNorm =
+      hbForce > 0 && this.absSpeed > 4.8
+        ? THREE.MathUtils.clamp((hbForce / Math.max(400, rearTireCap * 0.62) - 0.85) * 0.85, 0, 0.72)
+        : 0;
+    const gravelSlip =
+      this.surface === 'gravel' && this.absSpeed > 8
+        ? THREE.MathUtils.clamp(lateralSlipNorm * 0.7 + (throttle > 0.6 ? 0.25 : 0), 0, 0.85)
+        : 0;
+    this.rearSlipIntensity = Math.max(lateralSlipNorm, longSlipNorm, gravelSlip);
     this.slipIntensity = this.rearSlipIntensity;
+
+    const corneringLatG = THREE.MathUtils.lerp(latAccel, this.angularVel * projLong, 0.55);
 
     const kmh = this.absSpeed * 3.6;
     if (kmh > this.topSpeedKmh) this.topSpeedKmh = kmh;
@@ -731,7 +770,7 @@ export class CarPhysics {
     this.alignToRoadSurface(false, dt);
 
     const targetSuspPitch = THREE.MathUtils.clamp(-accelLong * 0.0034, -0.036, 0.032);
-    const targetSuspRoll = THREE.MathUtils.clamp(latAccel * 0.0036, -0.044, 0.044);
+    const targetSuspRoll = THREE.MathUtils.clamp(corneringLatG * 0.0034, -0.044, 0.044);
     const curbRumble = this.surface === 'curb' ? Math.sin(this.wheelSpin * 2.4) * 0.014 * Math.min(1, this.absSpeed / 12) : 0;
 
     const kSpring = 74;
