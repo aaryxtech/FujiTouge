@@ -1,4 +1,4 @@
-import React, { useMemo, useState } from 'react';
+import React, { useCallback, useEffect, useMemo, useRef, useState } from 'react';
 import {
   Camera,
   CloudFog,
@@ -143,6 +143,33 @@ const ControlButton: React.FC<ControlButtonProps> = ({
   children,
 }) => {
   const [pressed, setPressed] = useState(false);
+  const pressedRef = useRef(false);
+  const activePointerIdRef = useRef<number | null>(null);
+  const onReleaseRef = useRef(onRelease);
+  onReleaseRef.current = onRelease;
+
+  const triggerRelease = useCallback(() => {
+    if (!pressedRef.current) return;
+    pressedRef.current = false;
+    activePointerIdRef.current = null;
+    setPressed(false);
+    onReleaseRef.current();
+  }, []);
+
+  useEffect(() => {
+    const handleBlur = () => triggerRelease();
+    const handleVis = () => {
+      if (document.hidden) triggerRelease();
+    };
+    window.addEventListener('blur', handleBlur);
+    document.addEventListener('visibilitychange', handleVis);
+    return () => {
+      window.removeEventListener('blur', handleBlur);
+      document.removeEventListener('visibilitychange', handleVis);
+      triggerRelease();
+    };
+  }, [triggerRelease]);
+
   return (
     <button
       type="button"
@@ -152,26 +179,28 @@ const ControlButton: React.FC<ControlButtonProps> = ({
       onContextMenu={(e) => e.preventDefault()}
       onPointerDown={(e) => {
         e.preventDefault();
+        if (pressedRef.current) return;
+        activePointerIdRef.current = e.pointerId;
         try {
           e.currentTarget.setPointerCapture(e.pointerId);
         } catch {
           // ignore synthetic events without pointer capture support
         }
+        pressedRef.current = true;
         setPressed(true);
         onPress();
       }}
       onPointerUp={(e) => {
         e.preventDefault();
-        setPressed(false);
-        onRelease();
+        if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
+        triggerRelease();
       }}
-      onPointerCancel={() => {
-        setPressed(false);
-        onRelease();
+      onPointerCancel={(e) => {
+        if (activePointerIdRef.current !== null && e.pointerId !== activePointerIdRef.current) return;
+        triggerRelease();
       }}
       onLostPointerCapture={() => {
-        setPressed(false);
-        onRelease();
+        triggerRelease();
       }}
       className={`${className} touch-none select-none cursor-pointer transition-[transform,background-color,border-color,color] duration-100 ease-out focus-visible:outline-none focus-visible:ring-2 focus-visible:ring-sky-400 ${
         pressed ? `scale-[0.93] ${activeClassName}` : ''
@@ -247,6 +276,20 @@ export const GameHud: React.FC<GameHudProps> = ({
   onTouchInput,
 }) => {
   const [settingsOpen, setSettingsOpen] = useState(false);
+  const leftSteerHeldRef = useRef(false);
+  const rightSteerHeldRef = useRef(false);
+
+  const syncTouchSteer = useCallback(() => {
+    const steer = (rightSteerHeldRef.current ? 1 : 0) - (leftSteerHeldRef.current ? 1 : 0);
+    onTouchInput({ steer });
+  }, [onTouchInput]);
+
+  useEffect(() => {
+    if (phase !== 'playing') {
+      leftSteerHeldRef.current = false;
+      rightSteerHeldRef.current = false;
+    }
+  }, [phase]);
 
   const minimapPath = useMemo(() => {
     if (minimapPoints.length === 0) return '';
@@ -791,8 +834,14 @@ export const GameHud: React.FC<GameHudProps> = ({
             <ControlButton
               title="Steer Left (A / ←)"
               ariaLabel="Steer Left"
-              onPress={() => onTouchInput({ steer: -1 })}
-              onRelease={() => onTouchInput({ steer: 0 })}
+              onPress={() => {
+                leftSteerHeldRef.current = true;
+                syncTouchSteer();
+              }}
+              onRelease={() => {
+                leftSteerHeldRef.current = false;
+                syncTouchSteer();
+              }}
               className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center text-white/80 hover:text-white drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
               activeClassName="!text-white !scale-[0.90] !drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]"
             >
@@ -809,8 +858,14 @@ export const GameHud: React.FC<GameHudProps> = ({
             <ControlButton
               title="Steer Right (D / →)"
               ariaLabel="Steer Right"
-              onPress={() => onTouchInput({ steer: 1 })}
-              onRelease={() => onTouchInput({ steer: 0 })}
+              onPress={() => {
+                rightSteerHeldRef.current = true;
+                syncTouchSteer();
+              }}
+              onRelease={() => {
+                rightSteerHeldRef.current = false;
+                syncTouchSteer();
+              }}
               className="w-16 h-16 sm:w-20 sm:h-20 flex items-center justify-center text-white/80 hover:text-white drop-shadow-[0_3px_10px_rgba(0,0,0,0.45)]"
               activeClassName="!text-white !scale-[0.90] !drop-shadow-[0_0_14px_rgba(56,189,248,0.8)]"
             >

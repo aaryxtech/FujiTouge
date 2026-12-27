@@ -15,14 +15,49 @@ interface PooledParticle {
   size: number;
 }
 
+interface SkidSegmentMeta {
+  active: boolean;
+  age: number;
+  maxAge: number;
+  alphaPrev: number;
+  alphaCurr: number;
+}
+
+interface WheelSkidTracker {
+  hasPrev: boolean;
+  prevX: number;
+  prevZ: number;
+  prevLx: number;
+  prevLy: number;
+  prevLz: number;
+  prevRx: number;
+  prevRy: number;
+  prevRz: number;
+  prevAlpha: number;
+}
+
 /**
- * High-performance zero-GC pooled particle manager:
+ * High-performance zero-GC pooled particle & tyre skid-mark manager:
+ * - Continuous dual rear-wheel rubber skid-mark ribbons locked to road surface
  * - Tire drift smoke / wet water spray
  * - Guardrail collision sparks
  * - Camera-relative dynamic weather particles (Rain streaks, Snowflakes, Sakura petals)
  */
 export class ParticleSystem {
   public group = new THREE.Group();
+
+  // Rear Tyre Skid Marks (continuous curved ribbon quads with RGBA vertex alpha fade)
+  private readonly SKID_MAX = 1200;
+  private skidCursor = 0;
+  private skidPositions: Float32Array;
+  private skidColors: Float32Array;
+  private skidGeo: THREE.BufferGeometry;
+  private skidMat: THREE.MeshBasicMaterial;
+  private skidMeta: SkidSegmentMeta[] = [];
+  private wheelTrackers: [WheelSkidTracker, WheelSkidTracker] = [
+    { hasPrev: false, prevX: 0, prevZ: 0, prevLx: 0, prevLy: 0, prevLz: 0, prevRx: 0, prevRy: 0, prevRz: 0, prevAlpha: 0 },
+    { hasPrev: false, prevX: 0, prevZ: 0, prevLx: 0, prevLy: 0, prevLz: 0, prevRx: 0, prevRy: 0, prevRz: 0, prevAlpha: 0 },
+  ];
 
   // Smoke & Spray pool
   private readonly SMOKE_MAX = 220;
@@ -63,6 +98,44 @@ export class ParticleSystem {
   private disposables: { dispose: () => void }[] = [];
 
   constructor(textures: ProceduralTextureSet) {
+    // 0. Rear Tyre Skid Mark Ribbons
+    this.skidPositions = new Float32Array(this.SKID_MAX * 4 * 3);
+    this.skidColors = new Float32Array(this.SKID_MAX * 4 * 4);
+    const skidIndices = new Uint16Array(this.SKID_MAX * 6);
+    for (let i = 0; i < this.SKID_MAX; i++) {
+      this.skidMeta.push({ active: false, age: 0, maxAge: 10, alphaPrev: 0, alphaCurr: 0 });
+      const vBase = i * 4;
+      for (let v = 0; v < 4; v++) {
+        this.skidPositions[(vBase + v) * 3 + 1] = -999;
+        this.skidColors[(vBase + v) * 4 + 3] = 0;
+      }
+      const iBase = i * 6;
+      skidIndices[iBase] = vBase;
+      skidIndices[iBase + 1] = vBase + 1;
+      skidIndices[iBase + 2] = vBase + 2;
+      skidIndices[iBase + 3] = vBase + 1;
+      skidIndices[iBase + 4] = vBase + 3;
+      skidIndices[iBase + 5] = vBase + 2;
+    }
+    this.skidGeo = new THREE.BufferGeometry();
+    this.skidGeo.setAttribute('position', new THREE.BufferAttribute(this.skidPositions, 3));
+    this.skidGeo.setAttribute('color', new THREE.BufferAttribute(this.skidColors, 4));
+    this.skidGeo.setIndex(new THREE.BufferAttribute(skidIndices, 1));
+    this.skidMat = new THREE.MeshBasicMaterial({
+      vertexColors: true,
+      transparent: true,
+      depthWrite: false,
+      polygonOffset: true,
+      polygonOffsetFactor: -4,
+      polygonOffsetUnits: -4,
+      side: THREE.DoubleSide,
+    });
+    const skidMesh = new THREE.Mesh(this.skidGeo, this.skidMat);
+    skidMesh.frustumCulled = false;
+    skidMesh.renderOrder = 2;
+    this.group.add(skidMesh);
+    this.disposables.push(this.skidGeo, this.skidMat);
+
     // 1. Tire Smoke / Water Spray
     this.smokePositions = new Float32Array(this.SMOKE_MAX * 3);
     for (let i = 0; i < this.SMOKE_MAX; i++) {
@@ -74,9 +147,9 @@ export class ParticleSystem {
     this.smokeMat = new THREE.PointsMaterial({
       map: textures.smokeSprite,
       color: 0xe6eaf0,
-      size: 2.35,
+      size: 1.95,
       transparent: true,
-      opacity: 0.42,
+      opacity: 0.30,
       depthWrite: false,
       sizeAttenuation: true,
     });
@@ -182,16 +255,130 @@ export class ParticleSystem {
     this.disposables.push(this.sakuraGeo, this.sakuraMat);
   }
 
-  public spawnSmoke(x: number, y: number, z: number, vx: number, vy: number, vz: number, maxAge = 1.1) {
+  public breakSkidTracks() {
+    this.wheelTrackers[0].hasPrev = false;
+    this.wheelTrackers[1].hasPrev = false;
+  }
+
+  public recordSkidSegment(
+    wheelIndex: 0 | 1,
+    wx: number,
+    wz: number,
+    perpX: number,
+    perpZ: number,
+    slipIntensity: number,
+    isGravel: boolean,
+    sampleSurfaceY: (x: number, z: number) => number,
+  ) {
+    const tracker = this.wheelTrackers[wheelIndex];
+    if (slipIntensity <= 0.22) {
+      tracker.hasPrev = false;
+      return;
+    }
+
+    const halfWidth = 0.145;
+    const lx = wx - perpX * halfWidth;
+    const lz = wz - perpZ * halfWidth;
+    const rx = wx + perpX * halfWidth;
+    const rz = wz + perpZ * halfWidth;
+    const ly = sampleSurfaceY(lx, lz) + 0.014;
+    const ry = sampleSurfaceY(rx, rz) + 0.014;
+    const currAlpha = Math.min(0.56, 0.16 + slipIntensity * 0.42);
+
+    if (!tracker.hasPrev) {
+      tracker.hasPrev = true;
+      tracker.prevX = wx;
+      tracker.prevZ = wz;
+      tracker.prevLx = lx;
+      tracker.prevLy = ly;
+      tracker.prevLz = lz;
+      tracker.prevRx = rx;
+      tracker.prevRy = ry;
+      tracker.prevRz = rz;
+      tracker.prevAlpha = 0.0; // feather start smoothly onto asphalt
+      return;
+    }
+
+    const stepDist = Math.hypot(wx - tracker.prevX, wz - tracker.prevZ);
+    if (stepDist < 0.20) return;
+    if (stepDist > 3.0) {
+      // Teleport / reset discontinuity — start fresh cleanly
+      tracker.prevX = wx;
+      tracker.prevZ = wz;
+      tracker.prevLx = lx;
+      tracker.prevLy = ly;
+      tracker.prevLz = lz;
+      tracker.prevRx = rx;
+      tracker.prevRy = ry;
+      tracker.prevRz = rz;
+      tracker.prevAlpha = 0.0;
+      return;
+    }
+
+    const idx = this.skidCursor;
+    this.skidCursor = (this.skidCursor + 1) % this.SKID_MAX;
+    const meta = this.skidMeta[idx];
+    meta.active = true;
+    meta.age = 0;
+    meta.maxAge = 12.0;
+    meta.alphaPrev = tracker.prevAlpha;
+    meta.alphaCurr = currAlpha;
+
+    const vBase = idx * 4;
+    const pos = this.skidPositions;
+    // v0: prevL, v1: prevR, v2: currL, v3: currR
+    pos[vBase * 3] = tracker.prevLx;
+    pos[vBase * 3 + 1] = tracker.prevLy;
+    pos[vBase * 3 + 2] = tracker.prevLz;
+
+    pos[(vBase + 1) * 3] = tracker.prevRx;
+    pos[(vBase + 1) * 3 + 1] = tracker.prevRy;
+    pos[(vBase + 1) * 3 + 2] = tracker.prevRz;
+
+    pos[(vBase + 2) * 3] = lx;
+    pos[(vBase + 2) * 3 + 1] = ly;
+    pos[(vBase + 2) * 3 + 2] = lz;
+
+    pos[(vBase + 3) * 3] = rx;
+    pos[(vBase + 3) * 3 + 1] = ry;
+    pos[(vBase + 3) * 3 + 2] = rz;
+
+    const rCol = isGravel ? 0.19 : 0.05;
+    const gCol = isGravel ? 0.16 : 0.055;
+    const bCol = isGravel ? 0.13 : 0.06;
+    const col = this.skidColors;
+    for (let v = 0; v < 4; v++) {
+      const cOff = (vBase + v) * 4;
+      col[cOff] = rCol;
+      col[cOff + 1] = gCol;
+      col[cOff + 2] = bCol;
+      col[cOff + 3] = v < 2 ? meta.alphaPrev : meta.alphaCurr;
+    }
+
+    (this.skidGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    (this.skidGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+
+    tracker.prevX = wx;
+    tracker.prevZ = wz;
+    tracker.prevLx = lx;
+    tracker.prevLy = ly;
+    tracker.prevLz = lz;
+    tracker.prevRx = rx;
+    tracker.prevRy = ry;
+    tracker.prevRz = rz;
+    tracker.prevAlpha = currAlpha;
+  }
+
+  public spawnSmoke(x: number, y: number, z: number, vx: number, vy: number, vz: number, maxAge = 0.85) {
     const p = this.smokePool[this.smokeCursor];
     this.smokeCursor = (this.smokeCursor + 1) % this.SMOKE_MAX;
     p.alive = true;
-    p.x = x + (Math.random() - 0.5) * 0.28;
-    p.y = y + 0.1;
-    p.z = z + (Math.random() - 0.5) * 0.28;
-    p.vx = vx + (Math.random() - 0.5) * 1.4;
-    p.vy = vy + 0.8 + Math.random() * 0.9;
-    p.vz = vz + (Math.random() - 0.5) * 1.4;
+    p.x = x + (Math.random() - 0.5) * 0.24;
+    p.y = y + 0.08;
+    p.z = z + (Math.random() - 0.5) * 0.24;
+    p.vx = vx + (Math.random() - 0.5) * 1.1;
+    p.vy = vy + 0.55 + Math.random() * 0.65;
+    p.vz = vz + (Math.random() - 0.5) * 1.1;
     p.age = 0;
     p.maxAge = maxAge;
   }
@@ -212,11 +399,49 @@ export class ParticleSystem {
     }
   }
 
-  public update(dt: number, elapsed: number, focusPos: THREE.Vector3, weather: ActiveWeather) {
-    // Update Smoke
+  public update(dt: number, elapsed: number, focusPos: THREE.Vector3, weather: ActiveWeather, surface: 'asphalt' | 'curb' | 'gravel' = 'asphalt') {
+    // Update & fade Skid Marks
+    let skidColorDirty = false;
+    let skidPosDirty = false;
+    for (let i = 0; i < this.SKID_MAX; i++) {
+      const meta = this.skidMeta[i];
+      if (!meta.active) continue;
+      meta.age += dt;
+      const vBase = i * 4;
+      if (meta.age >= meta.maxAge) {
+        meta.active = false;
+        for (let v = 0; v < 4; v++) {
+          this.skidPositions[(vBase + v) * 3 + 1] = -999;
+          this.skidColors[(vBase + v) * 4 + 3] = 0;
+        }
+        skidPosDirty = true;
+        skidColorDirty = true;
+      } else if (meta.age > meta.maxAge * 0.55) {
+        const t = (meta.age - meta.maxAge * 0.55) / (meta.maxAge * 0.45);
+        const fade = Math.max(0, 1 - t);
+        this.skidColors[vBase * 4 + 3] = meta.alphaPrev * fade;
+        this.skidColors[(vBase + 1) * 4 + 3] = meta.alphaPrev * fade;
+        this.skidColors[(vBase + 2) * 4 + 3] = meta.alphaCurr * fade;
+        this.skidColors[(vBase + 3) * 4 + 3] = meta.alphaCurr * fade;
+        skidColorDirty = true;
+      }
+    }
+    if (skidPosDirty) {
+      (this.skidGeo.attributes.position as THREE.BufferAttribute).needsUpdate = true;
+    }
+    if (skidColorDirty) {
+      (this.skidGeo.attributes.color as THREE.BufferAttribute).needsUpdate = true;
+    }
+
+    // Update Smoke & Dust
     const isWet = weather === 'rain' || weather === 'storm';
-    this.smokeMat.color.setHex(isWet ? 0xd2e4f5 : 0xeef1f6);
-    this.smokeMat.opacity = isWet ? 0.34 : 0.44;
+    if (surface === 'gravel' && !isWet) {
+      this.smokeMat.color.setHex(0xb8a890);
+      this.smokeMat.opacity = 0.28;
+    } else {
+      this.smokeMat.color.setHex(isWet ? 0xd2e4f5 : 0xeef1f6);
+      this.smokeMat.opacity = isWet ? 0.24 : 0.30;
+    }
     let smokeDirty = false;
     for (let i = 0; i < this.SMOKE_MAX; i++) {
       const p = this.smokePool[i];

@@ -41,9 +41,11 @@ export class CarAudioEngine {
   private turboOsc: OscillatorNode | null = null;
   private turboGain: GainNode | null = null;
 
-  // Tire Screech
+  // Tire Screech & Brake Friction
   private tireFilter: BiquadFilterNode | null = null;
   private tireGain: GainNode | null = null;
+  private brakeFilter: BiquadFilterNode | null = null;
+  private brakeGain: GainNode | null = null;
 
   // Wind & Rain
   private windFilter: BiquadFilterNode | null = null;
@@ -162,6 +164,23 @@ export class CarAudioEngine {
       this.tireFilter = tireFilter;
       this.tireGain = tireGain;
 
+      // === Subtle Hydraulic Brake Pad / Rotor Scrub ===
+      const brakeNoise = ctx.createBufferSource();
+      brakeNoise.buffer = buf;
+      brakeNoise.loop = true;
+      const brakeFilter = ctx.createBiquadFilter();
+      brakeFilter.type = 'bandpass';
+      brakeFilter.frequency.value = 620;
+      brakeFilter.Q.value = 1.6;
+      const brakeGain = ctx.createGain();
+      brakeGain.gain.value = 0;
+      brakeNoise.connect(brakeFilter);
+      brakeFilter.connect(brakeGain);
+      brakeGain.connect(master);
+      brakeNoise.start();
+      this.brakeFilter = brakeFilter;
+      this.brakeGain = brakeGain;
+
       // === Aerodynamic Wind Rush ===
       const windNoise = ctx.createBufferSource();
       windNoise.buffer = buf;
@@ -214,6 +233,7 @@ export class CarAudioEngine {
     boost: number;
     speedMps: number;
     slip: number;
+    isBraking?: boolean;
     weather: ActiveWeather;
     isPaused: boolean;
   }) {
@@ -224,6 +244,7 @@ export class CarAudioEngine {
       this.engGain?.gain.setTargetAtTime(0, now, 0.08);
       this.turboGain?.gain.setTargetAtTime(0, now, 0.08);
       this.tireGain?.gain.setTargetAtTime(0, now, 0.08);
+      this.brakeGain?.gain.setTargetAtTime(0, now, 0.08);
       this.windGain?.gain.setTargetAtTime(0, now, 0.08);
       this.rainGain?.gain.setTargetAtTime(0, now, 0.1);
       return;
@@ -251,12 +272,17 @@ export class CarAudioEngine {
     this.turboOsc?.frequency.setTargetAtTime(1450 + params.boost * 2400 + rpmNorm * 950, now, 0.06);
     this.turboGain?.gain.setTargetAtTime(turboVol, now, 0.05);
 
-    // Tire screech (shifts lower/hissier on wet roads!)
+    // Tire screech (only activates when tyres genuinely slip beyond 0.22; shifts lower/hissier on wet roads)
     const isWet = params.weather === 'rain' || params.weather === 'storm';
-    const screechTarget = params.slip > 0.12 && params.speedMps > 3 ? Math.min(1, (params.slip - 0.1) * 1.2) * 0.16 : 0;
+    const screechTarget = params.slip > 0.22 && params.speedMps > 4 ? Math.min(1, (params.slip - 0.2) * 1.25) * 0.16 : 0;
     this.tireFilter?.frequency.setTargetAtTime(isWet ? 980 : 1720 + params.slip * 340, now, 0.06);
     this.tireFilter?.Q.setTargetAtTime(isWet ? 1.2 : 5.2, now, 0.06);
     this.tireGain?.gain.setTargetAtTime(screechTarget, now, 0.05);
+
+    // Subtle brake pad/rotor friction sound while braking in motion
+    const brakeVol = params.isBraking && params.speedMps > 2.5 ? Math.min(0.042, 0.014 + (params.speedMps / 45) * 0.028) : 0;
+    this.brakeFilter?.frequency.setTargetAtTime(520 + Math.min(360, params.speedMps * 8), now, 0.06);
+    this.brakeGain?.gain.setTargetAtTime(brakeVol, now, 0.05);
 
     // Wind rush scaling with speed²
     const spdNorm = Math.min(1, params.speedMps / 75);

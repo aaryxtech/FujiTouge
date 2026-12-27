@@ -302,6 +302,7 @@ export class FujiGameEngine {
     window.addEventListener('keydown', this.handleKeyDown, { passive: false });
     window.addEventListener('keyup', this.handleKeyUp);
     window.addEventListener('blur', this.handleWindowBlur);
+    document.addEventListener('visibilitychange', this.handleVisibilityChange);
     const canvas = this.renderer.domElement;
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
@@ -328,10 +329,22 @@ export class FujiGameEngine {
     }
   }
 
-  private handleWindowBlur = () => {
+  private clearAllInputs() {
     this.keys.clear();
     this.touchInput = {};
+    this.shiftUpPending = false;
+    this.shiftDownPending = false;
     this.isDragging = false;
+  }
+
+  private handleWindowBlur = () => {
+    this.clearAllInputs();
+  };
+
+  private handleVisibilityChange = () => {
+    if (document.hidden) {
+      this.clearAllInputs();
+    }
   };
 
   private handleKeyDown = (e: KeyboardEvent) => {
@@ -389,7 +402,7 @@ export class FujiGameEngine {
     }
 
     if (code === 'KeyR' && !e.repeat) {
-      this.physics.resetToNearestRoad();
+      this.resetToTrack();
       return;
     }
 
@@ -453,13 +466,13 @@ export class FujiGameEngine {
     this.phase = phase;
     this.callbacks.onPhaseChange(phase);
     if (phase !== 'playing') {
-      this.keys.clear();
-      this.touchInput = {};
+      this.clearAllInputs();
     }
   }
 
   public restartRun() {
     this.audio.unlock();
+    this.particles.breakSkidTracks();
     this.physics.reset(true);
     this.syncCarTransform();
     this.positionCameraInstant();
@@ -467,6 +480,7 @@ export class FujiGameEngine {
   }
 
   public resetToTrack() {
+    this.particles.breakSkidTracks();
     this.physics.resetToNearestRoad();
   }
 
@@ -538,7 +552,7 @@ export class FujiGameEngine {
 
     // Active lights, brake glow, reverse lights & exhaust flame flash
     this.carModel.setHeadlights(this.areHeadlightsOn());
-    this.carModel.setBraking(p.isBraking ? 1 : 0);
+    this.carModel.setBraking(p.isBraking ? Math.min(1, 0.5 + p.brakeApplied * 0.5) : 0);
     this.carModel.setReversing(p.gear === -1);
     this.carModel.setBrakeHeat(p.brakeHeat);
     this.carModel.setExhaustFlame(p.exhaustFlameIntensity);
@@ -686,7 +700,7 @@ export class FujiGameEngine {
       brake: p.brakeApplied,
       boost: p.boost,
       driftAngleDeg: Math.round(THREE.MathUtils.radToDeg(Math.abs(p.driftAngleRad))),
-      isDrifting: Math.abs(p.driftAngleRad) > 0.14 && p.absSpeed > 7,
+      isDrifting: p.rearSlipIntensity > 0.22 && p.absSpeed > 6.5,
       isBraking: p.isBraking,
       isManual: this.config.manualShift,
       surface: p.surface,
@@ -780,17 +794,34 @@ export class FujiGameEngine {
         if (ev.blowOffTriggered) this.audio.playBlowOff();
         if (ev.overrunPop) this.audio.playExhaustPop(0.65);
 
-        // Emit tire drift smoke / wet water spray from rear wheels
+        this.syncCarTransform();
+        this.carModel.root.updateMatrixWorld(true);
+
+        // Emit continuous rear tyre skid marks & restrained drift smoke / wet spray
+        const { rl, rr } = this.carModel.wheels;
+        rl.worldAnchor.getWorldPosition(this._vecA);
+        rr.worldAnchor.getWorldPosition(this._vecB);
+        const perpX = Math.cos(this.physics.heading);
+        const perpZ = -Math.sin(this.physics.heading);
+        const isGravel = this.physics.surface === 'gravel';
+        const sampleY = (x: number, z: number) => this.world.sampleRoadSurface(x, z, this.physics.trackS).y;
+
+        this.particles.recordSkidSegment(0, this._vecA.x, this._vecA.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, sampleY);
+        this.particles.recordSkidSegment(1, this._vecB.x, this._vecB.z, perpX, perpZ, this.physics.rearSlipIntensity, isGravel, sampleY);
+
         const wet = this.env.state.activeWeather === 'rain' || this.env.state.activeWeather === 'storm';
-        if (this.physics.slipIntensity > 0.18 || (wet && this.physics.absSpeed > 11)) {
-          const { rl, rr } = this.carModel.wheels;
-          rl.worldAnchor.getWorldPosition(this._vecA);
-          rr.worldAnchor.getWorldPosition(this._vecB);
-          if (Math.random() < (this.physics.slipIntensity * 1.4 + (wet ? 0.65 : 0))) {
-            this.particles.spawnSmoke(this._vecA.x, this._vecA.y, this._vecA.z, -this.physics.velocity.x * 0.15, 0.3, -this.physics.velocity.z * 0.15);
-            this.particles.spawnSmoke(this._vecB.x, this._vecB.y, this._vecB.z, -this.physics.velocity.x * 0.15, 0.3, -this.physics.velocity.z * 0.15);
+        if (this.physics.rearSlipIntensity > 0.24 || (wet && this.physics.absSpeed > 13)) {
+          const spawnChance = Math.min(
+            0.85,
+            Math.max(0, this.physics.rearSlipIntensity - 0.18) * 1.15 + (wet && this.physics.absSpeed > 13 ? 0.35 : 0),
+          );
+          if (Math.random() < spawnChance) {
+            this.particles.spawnSmoke(this._vecA.x, this._vecA.y, this._vecA.z, -this.physics.velocity.x * 0.14, 0.25, -this.physics.velocity.z * 0.14);
+            this.particles.spawnSmoke(this._vecB.x, this._vecB.y, this._vecB.z, -this.physics.velocity.x * 0.14, 0.25, -this.physics.velocity.z * 0.14);
           }
         }
+      } else {
+        this.syncCarTransform();
       }
 
       // Sync audio engine
@@ -799,13 +830,13 @@ export class FujiGameEngine {
         throttle: this.phase === 'title' ? 0 : this.physics.throttleApplied,
         boost: this.physics.boost,
         speedMps: this.physics.absSpeed,
-        slip: this.physics.slipIntensity,
+        slip: this.physics.rearSlipIntensity,
+        isBraking: this.phase === 'playing' && this.physics.isBraking,
         weather: this.env.state.activeWeather,
         isPaused: this.phase !== 'playing',
       });
 
-      this.syncCarTransform();
-      this.particles.update(dt, this.elapsed, this.physics.position, this.env.state.activeWeather);
+      this.particles.update(dt, this.elapsed, this.physics.position, this.env.state.activeWeather, this.physics.surface);
 
       // Re-bake reflection probe only when sky/weather changes significantly (zero periodic driving lag!)
       if (this.cubeCamera) {
@@ -856,6 +887,7 @@ export class FujiGameEngine {
     window.removeEventListener('keydown', this.handleKeyDown);
     window.removeEventListener('keyup', this.handleKeyUp);
     window.removeEventListener('blur', this.handleWindowBlur);
+    document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     const canvas = this.renderer.domElement;
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
