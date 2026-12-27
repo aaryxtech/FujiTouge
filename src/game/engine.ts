@@ -77,7 +77,7 @@ export class FujiGameEngine {
   private config: GameConfig = {
     weatherMode: 'clear',
     timeMode: 'day',
-    cameraMode: 'chase',
+    cameraMode: 'orbit',
     headlightsAuto: true,
     headlightsManualOn: true,
     muted: false,
@@ -304,6 +304,7 @@ export class FujiGameEngine {
     window.addEventListener('blur', this.handleWindowBlur);
     document.addEventListener('visibilitychange', this.handleVisibilityChange);
     const canvas = this.renderer.domElement;
+    window.addEventListener('pointerdown', this.handleGlobalPointerDown, { passive: true });
     canvas.addEventListener('pointerdown', this.handlePointerDown);
     window.addEventListener('pointermove', this.handlePointerMove);
     window.addEventListener('pointerup', this.handlePointerUp);
@@ -440,6 +441,10 @@ export class FujiGameEngine {
       e.preventDefault();
     }
     this.keys.delete(e.code);
+  };
+
+  private handleGlobalPointerDown = () => {
+    this.audio.unlock();
   };
 
   private handlePointerDown = (e: PointerEvent) => {
@@ -580,18 +585,27 @@ export class FujiGameEngine {
   }
 
   private positionCameraInstant() {
-    const sinH = Math.sin(this.physics.heading);
-    const cosH = Math.cos(this.physics.heading);
-    this.camPos.set(
-      this.physics.position.x - sinH * 6.4,
-      this.physics.position.y + 2.35,
-      this.physics.position.z - cosH * 6.4,
-    );
-    this.camLook.set(
-      this.physics.position.x + sinH * 8,
-      this.physics.position.y + 1.0,
-      this.physics.position.z + cosH * 8,
-    );
+    const p = this.physics;
+    if (this.config.cameraMode === 'orbit') {
+      const cx = p.position.x + Math.sin(this.orbitYaw + p.heading) * Math.cos(this.orbitPitch) * this.orbitDist;
+      const cy = p.position.y + Math.sin(this.orbitPitch) * this.orbitDist + 0.6;
+      const cz = p.position.z + Math.cos(this.orbitYaw + p.heading) * Math.cos(this.orbitPitch) * this.orbitDist;
+      this.camPos.set(cx, cy, cz);
+      this.camLook.set(p.position.x, p.position.y + 0.8, p.position.z);
+    } else {
+      const sinH = Math.sin(p.heading);
+      const cosH = Math.cos(p.heading);
+      this.camPos.set(
+        p.position.x - sinH * 6.4,
+        p.position.y + 2.35,
+        p.position.z - cosH * 6.4,
+      );
+      this.camLook.set(
+        p.position.x + sinH * 8,
+        p.position.y + 1.0,
+        p.position.z + cosH * 8,
+      );
+    }
     this.camera.position.copy(this.camPos);
     this.camera.lookAt(this.camLook);
   }
@@ -914,6 +928,7 @@ export class FujiGameEngine {
     window.removeEventListener('blur', this.handleWindowBlur);
     document.removeEventListener('visibilitychange', this.handleVisibilityChange);
     const canvas = this.renderer.domElement;
+    window.removeEventListener('pointerdown', this.handleGlobalPointerDown);
     canvas.removeEventListener('pointerdown', this.handlePointerDown);
     window.removeEventListener('pointermove', this.handlePointerMove);
     window.removeEventListener('pointerup', this.handlePointerUp);

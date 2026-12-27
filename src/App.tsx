@@ -37,7 +37,7 @@ const INITIAL_HUD: HudSnapshot = {
 const INITIAL_CONFIG: GameConfig = {
   weatherMode: 'clear',
   timeMode: 'day',
-  cameraMode: 'chase',
+  cameraMode: 'orbit',
   headlightsAuto: true,
   headlightsManualOn: true,
   muted: false,
