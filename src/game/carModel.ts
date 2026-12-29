@@ -2937,6 +2937,7 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
 
   const makeHeadlightBeam = (x: number) => {
     const spot = new THREE.SpotLight(0xedf4ff, 0, 105, Math.PI * 0.21, 0.55, 1.3);
+    spot.visible = false;
     spot.position.set(x, 0.65, 2.42);
     spot.target.position.set(x * 0.35, 0.02, 28);
     chassis.add(spot);
@@ -3451,6 +3452,8 @@ export function createBMWM4Model(textures: ProceduralTextureSet): CarModelHandle
       if (currentHeadlightsOn === on) return;
       currentHeadlightsOn = on;
       lastBraking = -1;
+      headlightBeamLeft.visible = on;
+      headlightBeamRight.visible = on;
       headlightBeamLeft.intensity = on ? 68 : 0;
       headlightBeamRight.intensity = on ? 68 : 0;
       headlightDrlMat.emissiveIntensity = on ? 4.0 : 2.2;

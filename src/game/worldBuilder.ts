@@ -632,12 +632,13 @@ export function buildFujiWorld(
   const applyTerrainWorldSplat = (
     mat: THREE.MeshStandardMaterial,
     key: string,
-    opts: { soilBias?: number; rockSlopeStart?: number; rockSlopeEnd?: number; scale?: number } = {},
+    opts: { soilBias?: number; rockSlopeStart?: number; rockSlopeEnd?: number; scale?: number; isFarOuter?: boolean } = {},
   ) => {
     const soilBias = opts.soilBias ?? 0.0;
     const rockSlopeStart = opts.rockSlopeStart ?? 0.16;
     const rockSlopeEnd = opts.rockSlopeEnd ?? 0.42;
     const texScale = opts.scale ?? 0.048;
+    const isFarOuter = opts.isFarOuter ?? false;
     mat.customProgramCacheKey = () => key;
     mat.onBeforeCompile = (shader) => {
       shader.uniforms.uGrassMap = { value: textures.groundDetailMap };
@@ -683,7 +684,9 @@ export function buildFujiWorld(
           varying vec3 vWbWorldNorm;
 
           float wbHash(vec2 p) {
-            return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+            p = fract(p * vec2(123.34, 456.21));
+            p += dot(p, p + 45.32);
+            return fract(p.x * p.y);
           }
           float wbNoise(vec2 p) {
             vec2 i = floor(p);
@@ -700,48 +703,52 @@ export function buildFujiWorld(
         .replace(
           '#include <map_fragment>',
           /* glsl */ `
-          // Dual-scale rotated world-space UVs eliminate repetitive tiling at every distance
-          vec2 uvNear = vWbWorldPos.xz * uTexScale;
-          vec2 uvMacro = mat2(0.8, -0.6, 0.6, 0.8) * (vWbWorldPos.xz * (uTexScale * 0.27));
-          vec3 grassNear = texture2D(uGrassMap, uvNear).rgb;
-          vec3 grassMacro = texture2D(uGrassMap, uvMacro).rgb;
-          vec3 grassCol = mix(grassNear, grassMacro, 0.42);
-
-          vec3 soilNear = texture2D(uSoilMap, uvNear * 1.15).rgb;
-          vec3 soilMacro = texture2D(uSoilMap, uvMacro * 1.25).rgb;
-          vec3 soilCol = mix(soilNear, soilMacro, 0.40);
-
-          // Triplanar-friendly rock projection using dominant steep wall axis + top XZ so cliffs never stretch!
-          vec3 wn = abs(normalize(vWbWorldNorm));
-          vec2 uvRockX = vWbWorldPos.zy * (uTexScale * 0.55);
-          vec2 uvRockZ = vWbWorldPos.xy * (uTexScale * 0.55);
-          vec2 uvRockY = vWbWorldPos.xz * (uTexScale * 0.45);
-          vec3 wBlend = pow(wn, vec3(3.0));
-          wBlend /= max(wBlend.x + wBlend.y + wBlend.z, 0.0001);
-          vec3 rockCol =
-            texture2D(uRockMap, uvRockX).rgb * wBlend.x +
-            texture2D(uRockMap, uvRockY).rgb * wBlend.y +
-            texture2D(uRockMap, uvRockZ).rgb * wBlend.z;
-
           float slope = 1.0 - clamp(vWbWorldNorm.y, 0.0, 1.0);
           float patchN = wbNoise(vWbWorldPos.xz * 0.032) * 0.65 + wbNoise(vWbWorldPos.xz * 0.11) * 0.35;
           float soilMask = clamp(uSoilBias + smoothstep(0.08, 0.24, slope) * 0.65 + (patchN - 0.52) * 0.45, 0.0, 0.85);
           float rockMask = smoothstep(uRockSlopeStart, uRockSlopeEnd, slope + (patchN - 0.5) * 0.08);
-          // High alpine volcanic rock exposure above 58m
           float alpineMask = smoothstep(52.0, 105.0, vWbWorldPos.y) * 0.58;
           rockMask = clamp(max(rockMask, alpineMask * (0.45 + 0.55 * patchN)), 0.0, 1.0);
 
-          vec3 splatCol = mix(grassCol, soilCol, soilMask);
-          splatCol = mix(splatCol, rockCol * 1.18, rockMask);
+          vec2 uvNear = vWbWorldPos.xz * uTexScale;
+          vec2 uvMacro = mat2(0.8, -0.6, 0.6, 0.8) * (vWbWorldPos.xz * (uTexScale * 0.27));
+          vec3 grassCol = ${
+            isFarOuter
+              ? 'texture2D(uGrassMap, uvMacro).rgb;'
+              : 'mix(texture2D(uGrassMap, uvNear).rgb, texture2D(uGrassMap, uvMacro).rgb, 0.42);'
+          }
+
+          vec3 splatCol = grassCol;
+          float wbSplatBump = 0.0;
+          vec3 soilCol = vec3(0.0);
+          if (soilMask > 0.006 && rockMask < 0.994) {
+            soilCol = ${
+              isFarOuter
+                ? 'texture2D(uSoilMap, uvMacro * 1.25).rgb;'
+                : 'mix(texture2D(uSoilMap, uvNear * 1.15).rgb, texture2D(uSoilMap, uvMacro * 1.25).rgb, 0.40);'
+            }
+            splatCol = mix(splatCol, soilCol, soilMask);
+            wbSplatBump = dot(soilCol, vec3(0.299, 0.587, 0.114)) * 0.45;
+          }
+
+          if (rockMask > 0.006) {
+            vec3 wn = abs(normalize(vWbWorldNorm));
+            vec2 uvRockX = vWbWorldPos.zy * (uTexScale * 0.55);
+            vec2 uvRockZ = vWbWorldPos.xy * (uTexScale * 0.55);
+            vec2 uvRockY = vWbWorldPos.xz * (uTexScale * 0.45);
+            vec3 wBlend = pow(wn, vec3(3.0));
+            wBlend /= max(wBlend.x + wBlend.y + wBlend.z, 0.0001);
+            vec3 rockCol =
+              texture2D(uRockMap, uvRockX).rgb * wBlend.x +
+              texture2D(uRockMap, uvRockY).rgb * wBlend.y +
+              texture2D(uRockMap, uvRockZ).rgb * wBlend.z;
+            splatCol = mix(splatCol, rockCol * 1.18, rockMask);
+            wbSplatBump = mix(wbSplatBump, dot(rockCol, vec3(0.299, 0.587, 0.114)), rockMask);
+          }
           diffuseColor.rgb *= splatCol * 1.95;
 
           float wbSplatRock = rockMask;
           float wbSplatSoil = soilMask;
-          float wbSplatBump = mix(
-            dot(soilCol, vec3(0.299, 0.587, 0.114)) * 0.45,
-            dot(rockCol, vec3(0.299, 0.587, 0.114)),
-            rockMask
-          );
           `,
         )
         .replace(
@@ -753,7 +760,9 @@ export function buildFujiWorld(
         )
         .replace(
           '#include <normal_fragment_maps>',
-          /* glsl */ `
+          isFarOuter
+            ? '#include <normal_fragment_maps>'
+            : /* glsl */ `
           #include <normal_fragment_maps>
           float wbDistFade = smoothstep(520.0, 120.0, length(vViewPosition));
           if (wbDistFade > 0.004) {
@@ -1312,7 +1321,7 @@ export function buildFujiWorld(
       envMapIntensity: 0.01,
     }),
   );
-  applyTerrainWorldSplat(outerMat, 'outer-mountain-splat-v1', { soilBias: 0.12, rockSlopeStart: 0.12, rockSlopeEnd: 0.30, scale: 0.022 });
+  applyTerrainWorldSplat(outerMat, 'outer-mountain-splat-v2', { soilBias: 0.12, rockSlopeStart: 0.12, rockSlopeEnd: 0.30, scale: 0.022, isFarOuter: true });
   const outerMountains = new THREE.Mesh(outerGeo, outerMat);
   group.add(outerMountains);
 
@@ -1680,7 +1689,11 @@ export function buildFujiWorld(
         uniform float uTime;
         uniform float uOpacity;
         varying vec2 vUv;
-        float mHash(vec2 p) { return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453); }
+        float mHash(vec2 p) {
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
+        }
         float mNoise(vec2 p) {
           vec2 i = floor(p);
           vec2 f = fract(p);
@@ -1725,11 +1738,20 @@ export function buildFujiWorld(
     reflector.rotation.x = -Math.PI / 2;
     reflector.position.copy(lakeCenter);
     const origReflectorRender = reflector.onBeforeRender;
+    let reflFrame = 0;
+    let reflReady = false;
     reflector.onBeforeRender = function (renderer, scene, camera, geometry, material, groupArg) {
+      // Reuse crisp reflection texture on alternating frames (smooth 30Hz water reflection, 50% less GPU work!)
+      reflFrame++;
+      if (reflReady && (reflFrame & 1) === 1) return;
+      reflReady = true;
+      const prevShadowAuto = renderer.shadowMap.autoUpdate;
+      renderer.shadowMap.autoUpdate = false;
       const len = smallDetailObjects.length;
       for (let i = 0; i < len; i++) smallDetailObjects[i].visible = false;
       origReflectorRender.call(this, renderer, scene, camera, geometry, material, groupArg);
       for (let i = 0; i < len; i++) smallDetailObjects[i].visible = true;
+      renderer.shadowMap.autoUpdate = prevShadowAuto;
     };
     disposables.push({
       dispose: () => {
@@ -2073,6 +2095,7 @@ export function buildFujiWorld(
 
     if (idx % 5 === 0 && lampLights.length < 5) {
       const pl = new THREE.PointLight(0xffb866, 0, 52, 1.5);
+      pl.visible = false;
       pl.position.set(px - s.rx * side * 2.15, py + 7.35, pz - s.rz * side * 2.15);
       group.add(pl);
       lampLights.push(pl);
@@ -4366,7 +4389,9 @@ export function buildFujiWorld(
       lanternGlowMat.emissiveIntensity = 0.25 + n * 3.0;
       houseWindowMat.emissiveIntensity = 0.1 + n * 2.4;
       for (const pl of lampLights) {
-        pl.intensity = n * 48;
+        const intensity = n * 48;
+        pl.intensity = intensity;
+        pl.visible = intensity > 0.25;
       }
       snowCapMat.emissiveIntensity = 0.015 + n * 0.09;
       if (bannerMatRef) bannerMatRef.emissiveIntensity = 0.22 + n * 0.65;

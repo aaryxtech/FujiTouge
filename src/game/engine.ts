@@ -66,7 +66,14 @@ export class FujiGameEngine {
   private ready = false;
   private _frustum = new THREE.Frustum();
   private _projScreenMatrix = new THREE.Matrix4();
-  private _lakeSphere = new THREE.Sphere(new THREE.Vector3(), 760);
+  private _lakeBox = new THREE.Box3();
+  private _shX = Infinity;
+  private _shY = Infinity;
+  private _shZ = Infinity;
+  private _shH = Infinity;
+  private _shS = Infinity;
+  private _shTod = -1;
+  private _shWindTick = -1;
   private _input: CarInput = { throttle: 0, brake: 0, steer: 0, handbrake: false, shiftUp: false, shiftDown: false };
   private _sampleSkidY = (x: number, z: number) => this.world.sampleRoadSurface(x, z, this.physics.trackS).y;
 
@@ -141,6 +148,7 @@ export class FujiGameEngine {
     this.renderer.setPixelRatio(this.maxDpr);
     this.renderer.shadowMap.enabled = !this.isSoftwareGl;
     this.renderer.shadowMap.type = THREE.PCFSoftShadowMap;
+    this.renderer.shadowMap.autoUpdate = false;
 
     const width = container.clientWidth || window.innerWidth;
     const height = container.clientHeight || window.innerHeight;
@@ -186,7 +194,9 @@ export class FujiGameEngine {
     const maxAniso = this.renderer.capabilities.getMaxAnisotropy();
     this.env = new DynamicEnvironment(this.scene, this.isSoftwareGl);
     this.world = buildFujiWorld(this.textures, this.isSoftwareGl, maxAniso, this.isMobileEnv);
-    this._lakeSphere.center.copy(this.world.lakeCenter);
+    const lc = this.world.lakeCenter;
+    this._lakeBox.min.set(lc.x - 750, lc.y - 6, lc.z - 300);
+    this._lakeBox.max.set(lc.x + 750, lc.y + 8, lc.z + 300);
     this.scene.add(this.world.group);
     this.callbacks.onLoadProgress?.(50, 'Assembling BMW M4 Competition');
     await nextTick();
@@ -241,6 +251,7 @@ export class FujiGameEngine {
     if (this.disposed) return;
 
     // Render first complete crisp frame directly behind splash so reveal is instant & glitch-free!
+    if (!this.isSoftwareGl) this.renderer.shadowMap.needsUpdate = true;
     this.renderer.render(this.scene, this.camera);
 
     this.callbacks.onWorldReady(this.world.minimapPoints, Math.round(this.world.trackLength));
@@ -883,12 +894,12 @@ export class FujiGameEngine {
 
     this.updateCamera(dt);
 
-    // Exact frustum culling for Lake Kawaguchiko Reflector (zero wasted full-scene reflection pass off-screen!)
+    // Exact tight Box3 frustum culling for Lake Kawaguchiko Reflector (zero wasted reflection pass off-screen/behind hills!)
     if (this.world.reflectorObject) {
       this.camera.updateMatrixWorld();
       this._projScreenMatrix.multiplyMatrices(this.camera.projectionMatrix, this.camera.matrixWorldInverse);
       this._frustum.setFromProjectionMatrix(this._projScreenMatrix);
-      this.world.reflectorObject.visible = this._frustum.intersectsSphere(this._lakeSphere);
+      this.world.reflectorObject.visible = this._frustum.intersectsBox(this._lakeBox);
     }
 
     // Emit HUD snapshot ~20Hz to keep React crisp and overhead near zero
@@ -896,6 +907,32 @@ export class FujiGameEngine {
     if (this.hudEmitTimer >= 0.05) {
       this.hudEmitTimer = 0;
       this.emitHud();
+    }
+
+    // Update shadow map once per frame ONLY when car, steering, wind slice, or sun actually moved (zero GC!)
+    if (!this.isSoftwareGl) {
+      const p = this.physics;
+      const todKey = Math.round(this.env.state.timeOfDay * 600);
+      const windTick = Math.floor(this.elapsed * 2);
+      const sunMoved = todKey !== this._shTod;
+      const carMoved =
+        this.phase === 'playing' &&
+        (Math.abs(p.position.x - this._shX) > 0.04 ||
+          Math.abs(p.position.y - this._shY) > 0.04 ||
+          Math.abs(p.position.z - this._shZ) > 0.04 ||
+          Math.abs(p.heading - this._shH) > 0.01 ||
+          Math.abs(p.steerAngle - this._shS) > 0.016 ||
+          windTick !== this._shWindTick);
+      if (this._shTod === -1 || sunMoved || carMoved) {
+        this._shX = p.position.x;
+        this._shY = p.position.y;
+        this._shZ = p.position.z;
+        this._shH = p.heading;
+        this._shS = p.steerAngle;
+        this._shTod = todKey;
+        this._shWindTick = windTick;
+        this.renderer.shadowMap.needsUpdate = true;
+      }
     }
 
     // Render crisp native frame directly (zero composer/bloom blur!)

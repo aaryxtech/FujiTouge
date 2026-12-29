@@ -91,7 +91,9 @@ export class DynamicEnvironment {
         varying vec3 vWorldDir;
 
         float hash(vec2 p) {
-          return fract(sin(dot(p, vec2(127.1, 311.7))) * 43758.5453123);
+          p = fract(p * vec2(123.34, 456.21));
+          p += dot(p, p + 45.32);
+          return fract(p.x * p.y);
         }
         float noise(vec2 p) {
           vec2 i = floor(p);
@@ -168,20 +170,25 @@ export class DynamicEnvironment {
           // Layered volumetric cumulus clouds with sunlit upper ridges & cool shadow bases
           if (dir.y > 0.20) {
             vec2 cloudUv = dir.xz / (dir.y + 0.16) * 1.05 + vec2(uTime * 0.0055, uTime * 0.0022);
-            float cBase = fbm(cloudUv * 1.48);
-            float cDetail = fbm(cloudUv * 3.25 + vec2(1.7, -0.9));
-            float c = cBase * 0.72 + cDetail * 0.28;
-            float cSunShift = fbm((cloudUv + normalize(uSunDir).xz * 0.032) * 1.48) * 0.72 + cDetail * 0.28;
-            float ridgeLight = clamp((c - cSunShift) * 3.8 + 0.52, 0.0, 1.0);
             float cover = mix(0.62, 0.27, uCloudCover);
-            float cloudAlpha = smoothstep(cover, cover + 0.24, c) * smoothstep(0.20, 0.42, dir.y);
-            vec3 cloudBaseDay = mix(vec3(0.66, 0.73, 0.84), vec3(0.76, 0.71, 0.75), pow(sunDot, 2.0) * 0.5);
-            vec3 cloudTopDay = mix(vec3(0.97, 0.98, 1.0), vec3(1.0, 0.86, 0.70), pow(sunDot, 2.4) * 0.65);
-            vec3 cloudColDay = mix(cloudBaseDay, cloudTopDay, ridgeLight);
-            vec3 cloudColNight = mix(vec3(0.06, 0.09, 0.16), vec3(0.12, 0.17, 0.28), ridgeLight);
-            vec3 cloudCol = mix(cloudColDay, cloudColNight, uNightFactor);
-            cloudCol = mix(cloudCol, vec3(0.22, 0.26, 0.34), max(0.0, uCloudCover - 0.52) * 1.25);
-            col = mix(col, cloudCol, cloudAlpha * 0.78);
+            float cBase = fbm(cloudUv * 1.48);
+            // Skip detail & lighting FBM fetches for open blue sky pixels
+            if (cBase > cover - 0.16) {
+              float cDetail = fbm(cloudUv * 3.25 + vec2(1.7, -0.9));
+              float c = cBase * 0.72 + cDetail * 0.28;
+              float cloudAlpha = smoothstep(cover, cover + 0.24, c) * smoothstep(0.20, 0.42, dir.y);
+              if (cloudAlpha > 0.004) {
+                float cSunShift = fbm((cloudUv + normalize(uSunDir).xz * 0.032) * 1.48) * 0.72 + cDetail * 0.28;
+                float ridgeLight = clamp((c - cSunShift) * 3.8 + 0.52, 0.0, 1.0);
+                vec3 cloudBaseDay = mix(vec3(0.66, 0.73, 0.84), vec3(0.76, 0.71, 0.75), pow(sunDot, 2.0) * 0.5);
+                vec3 cloudTopDay = mix(vec3(0.97, 0.98, 1.0), vec3(1.0, 0.86, 0.70), pow(sunDot, 2.4) * 0.65);
+                vec3 cloudColDay = mix(cloudBaseDay, cloudTopDay, ridgeLight);
+                vec3 cloudColNight = mix(vec3(0.06, 0.09, 0.16), vec3(0.12, 0.17, 0.28), ridgeLight);
+                vec3 cloudCol = mix(cloudColDay, cloudColNight, uNightFactor);
+                cloudCol = mix(cloudCol, vec3(0.22, 0.26, 0.34), max(0.0, uCloudCover - 0.52) * 1.25);
+                col = mix(col, cloudCol, cloudAlpha * 0.78);
+              }
+            }
           }
 
           // Storm lightning sky flash
